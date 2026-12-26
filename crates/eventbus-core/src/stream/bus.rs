@@ -276,6 +276,9 @@ impl<B: StreamBackend> StreamBus<B> {
     /// Convenience: subscribe with a concrete handler value, returning a
     /// concrete [`StreamSubscription`] (not the trait object). For dyn
     /// dispatch use the [`Subscriber`] trait directly.
+    ///
+    /// A `max_in_flight` above [`Semaphore::MAX_PERMITS`] returns
+    /// [`EventBusError::Validation`] before creating the consumer group.
     pub async fn subscribe<H>(
         &self,
         cfg: SubscriptionConfig,
@@ -325,18 +328,14 @@ impl<B: StreamBackend> StreamBus<B> {
         let mut results: Vec<Option<Result<MessageId, EventBusError>>> =
             std::iter::repeat_with(|| None).take(total).collect();
 
-        // Pre-fill each spawned slot with a placeholder so a task panic
-        // (which loses its captured `idx` inside JoinError) still leaves a
-        // correctly-attributed error in the right slot.
+        // A failed join loses the index. Leave its slot empty and materialize
+        // an error only for unfinished slots after all tasks have drained.
         loop {
             while tasks.len() < parallelism {
                 let Some((idx, message)) = iter.next() else {
                     break;
                 };
                 let prep = Self::prepare_message(message, &opts, self.options.max_payload_bytes);
-                results[idx] = Some(Err(EventBusError::Internal(
-                    "publish task did not complete".into(),
-                )));
                 let backend = Arc::clone(&self.backend);
                 tasks.spawn(async move {
                     let r = match prep {
@@ -357,11 +356,8 @@ impl<B: StreamBackend> StreamBus<B> {
                     results[idx] = Some(r);
                 }
                 Err(je) => {
-                    // The placeholder stays in place at the panicking task's
-                    // slot; we surface the panic via the observer rather than
-                    // guessing the slot.
                     if let Some(obs) = self.options.error_observer.as_ref() {
-                        obs.on_panic(ErrorScope::HandlerPanic, &je.to_string());
+                        report_publish_failure(obs.as_ref(), je);
                     }
                 }
             }
@@ -373,7 +369,7 @@ impl<B: StreamBackend> StreamBus<B> {
                 .map(|o| {
                     o.unwrap_or_else(|| {
                         Err(EventBusError::Internal(
-                            "publish_batch slot never filled".into(),
+                            "publish task did not complete".into(),
                         ))
                     })
                 })
@@ -572,13 +568,17 @@ impl<B: StreamBackend> StreamBus<B> {
 
         // Drop all senders so the flusher drains its remaining buffer and exits.
         drop(runtime);
-        let _ = flusher_handle.await;
-
-        if let Some(err) = first_delivery_error {
-            return Err(err);
+        if let Err(err) = flusher_handle.await {
+            if err.is_panic() {
+                if let Some(obs) = observer.as_ref() {
+                    obs.on_panic(ErrorScope::AckFlush, &err.to_string());
+                }
+            }
+            first_delivery_error
+                .get_or_insert_with(|| EventBusError::source("ACK flusher failed", err));
         }
 
-        Ok(())
+        first_delivery_error.map_or(Ok(()), Err)
     }
 
     async fn spawn_messages(
@@ -807,6 +807,13 @@ impl<B: StreamBackend> StreamBus<B> {
 
         cfg.normalize_and_validate()?;
 
+        if cfg.max_in_flight > Semaphore::MAX_PERMITS {
+            return Err(EventBusError::Validation(format!(
+                "max_in_flight must not exceed {}",
+                Semaphore::MAX_PERMITS
+            )));
+        }
+
         if cfg.max_retry > 0 && cfg.retry_backoff >= self.options.claim_idle_timeout {
             return Err(EventBusError::Validation(
                 "retry backoff must be shorter than claim idle timeout".into(),
@@ -842,7 +849,7 @@ impl<B: StreamBackend> StreamBus<B> {
         // control the limiter — every in-flight handler holds its permit
         // through ack flush, so `max_in_flight` already bounds the
         // handler+pending-ack pipeline.
-        let limit = cfg.max_in_flight.max(1);
+        let limit = cfg.max_in_flight;
         let consumer_name = cfg.consumer_name.as_str().to_string();
 
         let stream = cfg.topic.as_str().to_string();
@@ -908,6 +915,15 @@ impl<B: StreamBackend> Subscriber for StreamBus<B> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+fn report_publish_failure(observer: &dyn ErrorObserver, err: tokio::task::JoinError) {
+    if err.is_panic() {
+        observer.on_panic(ErrorScope::Publish, &err.to_string());
+    } else {
+        let error = EventBusError::source("publish task cancelled", err);
+        observer.on_error(ErrorScope::Publish, &error);
+    }
+}
 
 /// Drain synchronously-ready completed tasks without an executor roundtrip.
 fn drain_completed_tasks(
@@ -1027,6 +1043,33 @@ mod tests {
     use std::time::Duration;
 
     use super::{BackoffState, StreamBusOptions, MAX_BACKOFF_CEILING};
+
+    #[tokio::test]
+    async fn cancelled_publish_is_reported_as_an_error_only() {
+        use super::{report_publish_failure, ErrorObserver, ErrorScope, EventBusError};
+        struct Recorder(std::sync::atomic::AtomicUsize);
+        impl ErrorObserver for Recorder {
+            fn on_error(&self, scope: ErrorScope, error: &EventBusError) {
+                assert_eq!(scope, ErrorScope::Publish);
+                let EventBusError::Source { source, .. } = error else {
+                    panic!("expected join error");
+                };
+                assert!(source
+                    .downcast_ref::<tokio::task::JoinError>()
+                    .unwrap()
+                    .is_cancelled());
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            fn on_panic(&self, _: ErrorScope, _: &str) {
+                panic!("cancellation must not be reported as a panic");
+            }
+        }
+        let observer = Recorder(Default::default());
+        let task = tokio::spawn(std::future::pending::<()>());
+        task.abort();
+        report_publish_failure(&observer, task.await.unwrap_err());
+        assert_eq!(observer.0.into_inner(), 1);
+    }
 
     #[test]
     fn zero_duration_options_normalize_to_defaults() {

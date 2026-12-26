@@ -4,36 +4,43 @@ This file provides repository-wide guidance to AI coding agents.
 
 ## Commands
 
+Run these commands from the workspace root. The facade enables `memory`
+by default. Select its Redis support explicitly.
+
 ```bash
-# Build
-cargo build
-cargo build --features redis-backend   # include Redis backend
-
-# Test
-cargo test                              # all tests (unit + integration with MemoryStreamBackend)
-cargo test --features redis-backend     # also compile redis_backend module
-cargo test <test_name>                  # single test by name
-cargo test -- --nocapture               # show println! output
-
-# Lint / format
-cargo clippy
-cargo fmt
+cargo build --workspace --locked
+cargo build -p eventbus-contract --features redis --locked
+cargo test --workspace --locked
+cargo test --workspace --all-features --locked
+cargo test --workspace --no-default-features --locked
+cargo check --workspace --no-default-features --all-targets --locked
+cargo test -p eventbus-redis --features watermill --locked
+cargo check -p eventbus-contract --features redis --example 04_redis_backend --locked
+cargo clippy --workspace --all-features --all-targets --locked -- -D warnings
+cargo fmt --all --check
 ```
 
-Integration tests in `tests/` use `MemoryStreamBackend` and require no external services to run.
+To run a single test, use `cargo test -p <package> <test_name> -- --nocapture`.
+The normal suites run without external services. Only run the ignored Redis
+tests with `EVENTBUS_REDIS_URL` pointing at a disposable instance. Use
+`cargo test -p eventbus-redis --all-features --locked -- --ignored`. The
+`04_redis_backend` example needs a live Redis instance when executed.
 
 ## Architecture
 
-This is a pure Rust **event bus contract library** (`eventbus-contract`). It defines traits and types for event-driven messaging. The concrete transport is pluggable — only one backend (`StreamBus`) is implemented, with a `MemoryStreamBackend` for testing.
+The Rust workspace has six members. `eventbus-contract` is the public facade,
+`eventbus-core` defines the contracts and generic `StreamBus<B>`, and
+`eventbus-memory` and `eventbus-redis` implement the backend. The workspace
+also contains `eventbus-outbox` and `eventbus-integration`.
 
-### Layer 1 — Core traits (`src/eventbus/mod.rs`)
+### Layer 1 — Core traits (`crates/eventbus-core/src/eventbus/mod.rs`)
 
 The public API surface. Implement these traits to build publishers, consumers, and handlers:
 
 - `Publisher` — `publish` / `publish_batch`
 - `Subscriber` — `subscribe(cfg, handler) -> Subscription`
 - `Handler` — `handle(delivery)` — user-supplied message processor
-- `Delivery` — wraps a received `Message`; exposes `ack` / `nack` / `retry`
+- `Delivery` provides message inspection. `DeliveryControl` consumes the handle for `ack`, `nack` or `retry`.
 - `Bus = Publisher + Subscriber` (blanket impl)
 - `Codec` — pluggable serialization (serialize/deserialize)
 
@@ -41,7 +48,7 @@ The public API surface. Implement these traits to build publishers, consumers, a
 
 `SubscriptionConfig` drives consumer behaviour: call `normalize_and_validate()` before use — it fills defaults then checks consistency.
 
-### Layer 2 — Contract types (`src/contract/mod.rs`)
+### Layer 2 — Contract types (`crates/eventbus-core/src/contract/mod.rs`)
 
 Value objects and policies with validation:
 
@@ -51,12 +58,12 @@ Value objects and policies with validation:
 - `ConsumerBalanceMode`: `Competing | FanOut`
 - `BackpressurePolicy`: `max_in_flight`, `max_pending_acks`, `max_batch_size`, `overflow_strategy`
 
-### Layer 3 — Redis Stream backend (`crates/eventbus-core/src/stream/`)
+### Layer 3 — Stream bus and backends (`crates/eventbus-core/src/stream/`)
 
 `StreamBus<B: StreamBackend>` implements `Publisher + Subscriber`. The `StreamBackend` trait decouples the bus logic from the actual stream store:
 
-- `MemoryStreamBackend` — in-process, used by all integration tests
-- `RedisBackend` — real Redis Streams, compiled only with `--features redis-backend`
+- `MemoryStreamBackend` in `crates/eventbus-memory/src/memory.rs` requires the default `test-utils` feature.
+- `RedisBackend` in `crates/eventbus-redis/src/redis.rs` is available through the facade with `redis` or `redis-watermill`.
 
 `StreamBusOptions` configures blocking poll timeouts, idle-claim timeouts, and consumer group start position.
 
@@ -64,21 +71,19 @@ Value objects and policies with validation:
 
 | Module | Purpose |
 |---|---|
-| `outbox/` | `OutboxStore` trait + `OutboxStatus` state machine (`Pending → Processing → Sent/Failed/Dead`). Used for transactional outbox pattern. |
-| `outbox/dead_letter.rs` | `DeadLetterStore`, `DeadLetterPolicy`, `DeadLetterDecision` — configurable handling of exhausted retries |
-| `idempotency/` | `IdempotencyStore` (simple dedup) and `IdempotencyClaimStore` (lease-based dedup) traits |
-| `integration/` | `IntegrationEvent` + `MessageFactory` + `EventPublisher` — thin DDD integration-event helpers |
-| `dispatcher/` | `Dispatcher` / `Notifier` / `Listener` traits for outbox-relay workers |
-| `message_contract/` | Standard header constants (`HEADER_TRACE_PARENT`, `HEADER_IDEMPOTENCY_KEY`, etc.) and `TraceContext` / `SchemaDescriptor` |
-| `delivery_contract/` | `DeliveryInspector`, `DeliveryOutcome`, `DeliveryState` — delivery inspection hooks |
-| `consumer/` | `ConsumerMessageRecord` — record type for consumer-side tracking |
-| `serde_bytes.rs` | Custom serde module for `Vec<u8>` — serializes payload as base64 string |
+| `crates/eventbus-outbox/src/outbox/` | `OutboxStore` trait + `OutboxStatus` state machine (`Pending → Processing → Sent/Failed/Dead`). Used for transactional outbox pattern. |
+| `crates/eventbus-outbox/src/outbox/dead_letter.rs` | `DeadLetterStore`, `DeadLetterPolicy`, `DeadLetterDecision` — configurable handling of exhausted retries |
+| `crates/eventbus-outbox/src/idempotency/` | `IdempotencyStore` (simple dedup) and `IdempotencyClaimStore` (lease-based dedup) traits |
+| `crates/eventbus-integration/src/integration.rs` | `IntegrationEvent` + `MessageFactory` + `EventPublisher` — thin DDD integration-event helpers |
+| `crates/eventbus-outbox/src/dispatcher/` | `Dispatcher` / `Notifier` / `Listener` traits for outbox-relay workers |
+| `crates/eventbus-core/src/contract/message.rs` | Standard header constants (`HEADER_TRACE_PARENT`, `HEADER_IDEMPOTENCY_KEY`, etc.) and `TraceContext` / `SchemaDescriptor` |
+| `crates/eventbus-core/src/contract/delivery.rs` | `DeliveryInspector`, `DeliveryOutcome`, `DeliveryState` — delivery inspection hooks |
+| `crates/eventbus-outbox/src/consumer/` | `ConsumerMessageRecord` — record type for consumer-side tracking |
+| `crates/eventbus-core/src/serde_bytes.rs` | Custom serde module for `Vec<u8>` — serializes payload as base64 string |
 
 ## Key Constraints
 
 - `ExactlyOnce` delivery guarantee requires `PublishConfirmation::Persisted` — enforced by `PublishOptions::validate()` and `GuaranteeMatrix::validate()`.
 - `BackpressurePolicy` requires `max_pending_acks >= max_in_flight > 0`.
 - `SubscriptionConfig` fields `max_in_flight` / `max_pending_acks` must agree with `backpressure` when both are set.
-- Traits use `async_fn_in_trait` (allowed via `#![allow(async_fn_in_trait)]`) — no `async-trait` crate.
-
-
+- Async application traits use `BoxFuture` for dynamic dispatch. `StreamBackend` uses `impl Future + Send` and static dispatch.

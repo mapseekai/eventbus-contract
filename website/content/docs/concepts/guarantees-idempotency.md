@@ -15,8 +15,12 @@ weight: 40
 
 当 `PublishOptions` 请求 `DeliveryGuarantee::ExactlyOnce` 时，必须同时请求
 `PublishConfirmation::Persisted`；`GuaranteeMatrix` 在发布或消费一侧请求 exactly-once 时也执行同一
-约束。否则构造和验证会返回错误。持久化确认说明后端已接受持久化的发布前提，**不等于**数据库写入、
-外部 HTTP 调用和消息确认已经成为一个原子事务。
+约束。缺少该组合时校验返回错误。
+
+`Persisted` 是配置校验的前提。当前 `StreamBus` 在单条和批量发布时只向后端传入流名与消息，
+不会按确认级别增加持久化操作。内存后端把记录写入进程内集合后返回 ID，进程退出后记录会丢失。
+Redis 后端收到 `XADD` 返回的 ID 就报告成功，实际持久性取决于 Redis 部署与配置。
+这个 ID 无法证明消息已落盘，也无法把数据库写入、外部 HTTP 调用与消息确认合为一个原子事务。
 
 因此，即使声明 `ExactlyOnce`，应用仍要设计幂等和事务边界。例如，处理端在写入副作用前检查
 `idempotency_key` 或 `uid`，并把“已处理”记录与业务写入放入同一事务（在存储能力允许时）。

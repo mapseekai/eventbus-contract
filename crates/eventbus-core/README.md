@@ -14,13 +14,16 @@ or otherwise want the trait surface without any backend impl.
 
 ## What's here
 
-- **Object-safe traits**: `Bus`, `Publisher`, `Subscriber`, `Handler`,
-  `Subscription`, `Delivery`, `DeliveryControl`, `DeliveryHandle`,
-  `StreamBackend`, `Codec`. Methods return `BoxFuture<'_, ...>` so any
-  combination of `Arc<dyn Bus>` / `Box<dyn Handler>` works for runtime
-  dispatch.
-- **Monomorphic shortcuts**: `PublisherExt::publish_iter`,
-  `SubscriberExt::subscribe_with` for callers that prefer static dispatch.
+- **Application interfaces** support dynamic dispatch through `Bus`,
+  `Publisher`, `Subscriber`, `Handler`, `Subscription`, `Delivery`,
+  `DeliveryControl`, `DeliveryHandle` and `Codec`. Async methods on these
+  interfaces return `BoxFuture`. The codec methods are synchronous.
+- **Backend implementations** use a concrete `B: StreamBackend`. Its methods
+  return `impl Future`, so `dyn StreamBackend` is unavailable.
+- **Generic extensions** include `PublisherExt::publish_iter` and
+  `SubscriberExt::subscribe_with`. Call these on a publisher or subscriber
+  directly. Their generic methods prevent using the extension traits as
+  trait objects.
 - **Value types**: `Message`, `PublishOptions`, `SubscriptionConfig` (+ builder),
   `BatchOutcome` / `BatchError`, `EventBusError`.
 - **Newtype identifiers**: `Topic`, `ConsumerGroup`, `ConsumerName`,
@@ -59,6 +62,18 @@ impl Handler for MyHandler {
 `DeliveryControl::ack/nack/retry` consume `Box<Self>` — the type system
 enforces "finalize at most once" at compile time.
 
+The bus can be shared through `Arc<dyn Bus>` after construction.
+
+```rust
+use std::sync::Arc;
+use eventbus_core::{Bus, EventBusError, StreamBus, StreamBusOptions};
+use eventbus_core::stream::StreamBackend;
+
+pub fn shared_bus<B: StreamBackend>(backend: Arc<B>) -> Result<Arc<dyn Bus>, EventBusError> {
+    Ok(Arc::new(StreamBus::new(backend, StreamBusOptions::default())?))
+}
+```
+
 ## Backends live in sibling crates
 
 | Crate | What it provides |
@@ -74,7 +89,9 @@ implementation lands (planned for 0.3.0).
 
 ## Design notes
 
-- Every public future is `Send`; every public trait is `dyn`-safe.
+- Public futures are `Send`. To choose a backend at runtime, construct a
+  `StreamBus<B>` with a concrete backend and erase the bus type at the
+  application boundary.
 - Handler errors don't auto-retry under `AckMode::Manual` — the handler
   owns the finalize decision. `AutoOnHandlerSuccess` is the opt-in
   auto-retry-on-error mode.

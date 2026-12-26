@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use tokio::sync::{Mutex, Notify};
 
 use eventbus_core::stream::{ClaimedMessage, FetchedEntry, StreamBackend};
-use eventbus_core::{EventBusError, Message, PartialDeliveryState};
+use eventbus_core::{EventBusError, Message, PartialDeliveryState, HEADER_RETRY_ATTEMPT};
 
 /// In-process stream backend.
 ///
@@ -241,7 +241,7 @@ impl MemoryStreamBackend {
         for mut entry in entries {
             // Match the wire-boundary normalization that real backends do.
             entry.message.normalize();
-            let attempt = retry_attempt(&entry.message).checked_add(1);
+            let attempt = delivery_attempt(&entry.message, 1);
             let message = Arc::new(entry.message);
             group_state.pending.insert(
                 entry.id.clone(),
@@ -314,10 +314,21 @@ struct PendingEntry {
     redelivered: bool,
 }
 
-fn retry_attempt(message: &Message) -> u32 {
-    message
-        .headers
-        .get("retry-attempt")
-        .and_then(|value| value.parse::<u32>().ok())
-        .unwrap_or(0)
+fn delivery_attempt(message: &Message, deliveries: u32) -> Option<u32> {
+    let Some(raw) = message.headers.get(HEADER_RETRY_ATTEMPT) else {
+        return Some(deliveries);
+    };
+    match raw.parse::<u32>() {
+        Ok(retries) => retries.checked_add(deliveries),
+        // Only an out-of-range decimal counter is malformed. Preserve the
+        // historical fallback for non-numeric headers, even after a long prefix.
+        Err(_) => {
+            let digits = raw.strip_prefix('+').unwrap_or(raw);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                Some(deliveries)
+            }
+        }
+    }
 }

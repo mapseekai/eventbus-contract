@@ -12,6 +12,13 @@ weight: 30
 | `AutoOnReceive` | Before handler execution. | Handler-failure loss is acceptable. |
 | `AutoOnHandlerSuccess` | After handler returns `Ok`. | Common at-least-once handling. |
 
+## 重试计数越界
+
+内存和 Redis 后端把 `retry-attempt` 与投递次数相加。缺失或非数字的头沿用零次重试的处理方式。
+十进制计数超出 `u32` 范围或相加溢出时，只有该条记录进入 `Malformed`，同批其他记录继续处理。
+总线向观察器报告错误，并在配置了死信主题时尝试发送错误信封。即使未配置死信主题或死信发送失败，
+总线仍会尝试确认原记录。升级前请核对生产者的计数范围，已确认的记录不会因版本回退而自动重投。
+
 ## 手动完成
 
 待确认（pending）指后端已经投递、但尚未收到 ACK 的消息；重新认领（reclaim）是把超过空闲阈值的

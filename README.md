@@ -13,23 +13,6 @@ Use it for installation, backend guides, delivery semantics, configuration
 constraints, and contributor documentation. Exact API signatures remain on
 [docs.rs](https://docs.rs/eventbus-contract/0.2.3/eventbus_contract/).
 
-```toml
-[dependencies]
-eventbus-contract = { version = "0.2", features = ["redis"] }
-```
-
-Enable Watermill Redis Stream compatibility through the facade when consuming
-Go Watermill streams:
-
-```toml
-[dependencies]
-eventbus-contract = { version = "0.2.3", features = ["redis-watermill"] }
-```
-
-```rust
-use eventbus_contract::prelude::*;
-```
-
 ## Workspace layout
 
 | Crate | What it provides | Published in 0.2.x |
@@ -55,6 +38,15 @@ they have no reference implementation. Once a concrete impl ships
 features will land together.
 
 ## Quickstart
+
+This example uses the default `memory` feature. Add Tokio directly to your
+application for the `#[tokio::main]` macro and its multithreaded runtime.
+
+```toml
+[dependencies]
+eventbus-contract = "0.2.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+```
 
 ```rust
 use std::sync::Arc;
@@ -82,9 +74,19 @@ async fn main() -> Result<(), EventBusError> {
         ConsumerGroup::new("svc-a")?,
     ).max_in_flight(8).build()?;
 
-    let _sub = bus.subscribe(cfg, Echo).await?;
+    let sub = bus.subscribe(cfg, Echo).await?;
+    sub.close().await?;
     Ok(())
 }
+```
+
+The example opens and closes a subscription. For Redis Streams, enable the
+`redis` feature on `eventbus-contract`. Choose `redis-watermill` to read Go
+Watermill entries and register the matching codec on the stream.
+
+```toml
+# Replace the facade dependency above for Watermill support.
+eventbus-contract = { version = "0.2.3", features = ["redis-watermill"] }
 ```
 
 ## Migrating from `eventbus-contract` 0.1

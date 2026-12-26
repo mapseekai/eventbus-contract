@@ -199,31 +199,61 @@ async fn overflowing_retry_entry_is_isolated_and_reclaim_checks_combined_attempt
     let stream = stream();
     let backend = RedisBackend::from_client(client()).await.unwrap();
     backend.create_group(&stream, "group", "0").await.unwrap();
-    let mut bad = message(&stream);
-    bad.headers.insert(
-        eventbus_core::HEADER_RETRY_ATTEMPT.into(),
-        u32::MAX.to_string(),
-    );
-    let bad_id = backend.publish(&stream, bad).await.unwrap();
-    let mut last_attempt = message(&stream);
-    last_attempt.headers.insert(
-        eventbus_core::HEADER_RETRY_ATTEMPT.into(),
-        (u32::MAX - 1).to_string(),
-    );
-    let last_id = backend.publish(&stream, last_attempt).await.unwrap();
-    let mut entries = backend
-        .read_new(&stream, "group", "first", 2, Duration::ZERO)
-        .await
-        .unwrap();
-    assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &bad_id));
-    assert_eq!(decoded(entries.remove(1)).state.attempt, u32::MAX);
-    backend.ack(&stream, "group", &bad_id).await.unwrap();
-    let entries = backend
-        .reclaim_idle(&stream, "group", "second", Duration::ZERO, 1)
-        .await
-        .unwrap();
-    assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &last_id));
-    backend.ack(&stream, "group", &last_id).await.unwrap();
+    let cases = [
+        (None, Some(1)),
+        (Some("2"), Some(3)),
+        (Some("4294967294"), Some(u32::MAX)),
+        (Some("4294967295"), None),
+        (Some("4294967296"), None),
+        (Some("99999999999999999999999999999999999999999999"), None),
+        (Some("42949672960x"), Some(1)),
+        (Some("abc"), Some(1)),
+    ];
+    let mut expected = std::collections::HashMap::new();
+    for (value, count) in cases {
+        let mut msg = message(&stream);
+        if let Some(value) = value {
+            msg.headers
+                .insert(eventbus_core::HEADER_RETRY_ATTEMPT.into(), value.into());
+        }
+        let id = backend.publish(&stream, msg).await.unwrap();
+        expected.insert(id, count);
+    }
+
+    for reclaim in [false, true] {
+        let entries = if reclaim {
+            backend
+                .reclaim_idle(&stream, "group", "second", Duration::ZERO, cases.len())
+                .await
+                .unwrap()
+        } else {
+            backend
+                .read_new(&stream, "group", "first", cases.len(), Duration::ZERO)
+                .await
+                .unwrap()
+        };
+        let mut remaining = expected.clone();
+        for entry in entries {
+            let (id, actual) = match entry {
+                FetchedEntry::Decoded(msg) => (msg.id, Some(msg.state.attempt)),
+                FetchedEntry::Malformed { id, error } => {
+                    assert!(matches!(error, EventBusError::Serialization(_)));
+                    (id, None)
+                }
+            };
+            let initial = remaining.remove(&id).expect("unexpected entry");
+            let count = if reclaim {
+                initial.and_then(|n| n.checked_add(1))
+            } else {
+                initial
+            };
+            assert_eq!(actual, count, "id={id}, reclaim={reclaim}");
+            if reclaim {
+                backend.ack(&stream, "group", &id).await.unwrap();
+            }
+        }
+        assert!(remaining.is_empty());
+    }
     let mut conn = client().get_multiplexed_async_connection().await.unwrap();
     redis::cmd("DEL")
         .arg(&stream)

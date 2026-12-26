@@ -9,17 +9,24 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2", features = ["redis"] }
+eventbus-contract = { version = "0.2.3", features = ["redis"] }
+redis = { version = "1", features = ["tokio-comp"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
+
+The example connects to a local Redis server on port 6379. The application
+uses `redis::Client` directly and runs its async entry point on Tokio.
 
 ```rust
 use eventbus_contract::core::stream::StreamBusOptions;
 use eventbus_contract::redis::stream_bus_from_client;
 
-# async fn example() -> Result<(), Box<dyn std::error::Error>> {
-let client = redis::Client::open("redis://127.0.0.1/")?;
-let bus = stream_bus_from_client(client, StreamBusOptions::default()).await?;
-# Ok(()) }
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = redis::Client::open("redis://127.0.0.1/")?;
+    let _bus = stream_bus_from_client(client, StreamBusOptions::default()).await?;
+    Ok(())
+}
 ```
 
 ## Features

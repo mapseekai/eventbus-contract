@@ -192,28 +192,62 @@ async fn key_ordering_is_rejected_before_starting_a_subscription() {
 #[tokio::test]
 async fn overflowing_retry_entry_is_malformed_and_does_not_hide_the_next_message() {
     let backend = MemoryStreamBackend::default();
-    backend.create_group("overflow", "g", "0").await.unwrap();
-    let mut invalid = message("overflow", "invalid");
-    invalid
-        .headers
-        .insert(HEADER_RETRY_ATTEMPT.into(), u32::MAX.to_string());
-    let bad_id = backend.publish("overflow", invalid).await.unwrap();
-    let good_id = backend
-        .publish("overflow", message("overflow", "valid"))
-        .await
-        .unwrap();
-    let entries = backend
-        .read_new("overflow", "g", "c", 2, Duration::ZERO)
-        .await
-        .unwrap();
-    assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &bad_id));
-    assert!(matches!(&entries[1], FetchedEntry::Decoded(entry) if entry.id == good_id));
-    backend.ack("overflow", "g", &good_id).await.unwrap();
-    let entries = backend
-        .reclaim_idle("overflow", "g", "c", Duration::ZERO, 1)
-        .await
-        .unwrap();
-    assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &bad_id));
-    backend.ack("overflow", "g", &bad_id).await.unwrap();
-    assert_eq!(backend.pending_count("overflow", "g").await, 0);
+    let stream = "overflow";
+    backend.create_group(stream, "group", "0").await.unwrap();
+    let cases = [
+        (None, Some(1)),
+        (Some("2"), Some(3)),
+        (Some("4294967294"), Some(u32::MAX)),
+        (Some("4294967295"), None),
+        (Some("4294967296"), None),
+        (Some("99999999999999999999999999999999999999999999"), None),
+        (Some("42949672960x"), Some(1)),
+        (Some("abc"), Some(1)),
+    ];
+    let mut expected = std::collections::HashMap::new();
+    for (value, count) in cases {
+        let mut msg = message(stream, "probe");
+        if let Some(value) = value {
+            msg.headers
+                .insert(HEADER_RETRY_ATTEMPT.into(), value.into());
+        }
+        let id = backend.publish(stream, msg).await.unwrap();
+        expected.insert(id, count);
+    }
+
+    for reclaim in [false, true] {
+        let entries = if reclaim {
+            backend
+                .reclaim_idle(stream, "group", "second", Duration::ZERO, cases.len())
+                .await
+                .unwrap()
+        } else {
+            backend
+                .read_new(stream, "group", "first", cases.len(), Duration::ZERO)
+                .await
+                .unwrap()
+        };
+        let mut remaining = expected.clone();
+        for entry in entries {
+            let (id, actual) = match entry {
+                FetchedEntry::Decoded(msg) => (msg.id, Some(msg.state.attempt)),
+                FetchedEntry::Malformed { id, error } => {
+                    assert!(matches!(error, EventBusError::Serialization(_)));
+                    (id, None)
+                }
+            };
+            let initial = remaining.remove(&id).expect("unexpected entry");
+            let count = if reclaim {
+                initial.and_then(|n| n.checked_add(1))
+            } else {
+                initial
+            };
+            assert_eq!(actual, count, "id={id}, reclaim={reclaim}");
+            if reclaim {
+                backend.ack(stream, "group", &id).await.unwrap();
+            }
+        }
+        assert!(remaining.is_empty());
+    }
+    assert_eq!(backend.pending_count(stream, "group").await, 0);
 }

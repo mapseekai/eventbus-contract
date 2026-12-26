@@ -92,9 +92,18 @@ delivery.ack().await?;
 // delivery.nack(reason).await?; // E0382: use of moved value
 ```
 
-The compiler enforces finalize-at-most-once. The runtime [`AutoFinalizeTracker`] still
-guarantees that a delivery dropped without an explicit ack/nack/retry is finalized
-exactly once.
+Each handle permits at most one explicit action. If you drop it without
+calling `ack`, `nack` or `retry`, the subscription's `AckMode` determines the outcome.
+
+| Mode | Effect of dropping the handle |
+| --- | --- |
+| `Manual` (default) | The message stays pending and may be reclaimed after the idle timeout. The handler's return value does not trigger an ACK. |
+| `AutoOnReceive` | The bus has already acknowledged the message before invoking the handler. A handler failure cannot undo this ACK. |
+| `AutoOnHandlerSuccess` | When the handler returns, the bus attempts an ACK on `Ok` or a retry on `Err`, unless the handler already took an explicit action. |
+
+An attempted ACK or retry can fail. For example, an exhausted retry budget
+without a dead-letter topic can leave a message pending. Check the result of
+`close()` for delivery and ACK worker errors.
 
 ## `nack` / `retry` reason: `BoxedError`, not `&dyn Error`
 
@@ -132,6 +141,8 @@ let cfg = SubscriptionConfig::builder(
 ```
 
 All four newtypes are `#[repr(transparent)]` over `String`.
+For `Topic`, `ConsumerGroup` and `ConsumerName`, `str::parse` uses the same
+validation as `TryFrom<&str>`. Existing `try_from` calls continue to work.
 
 ## `publish_batch` returns `BatchOutcome`
 
@@ -149,6 +160,10 @@ if !outcome.all_ok() {
     }
 }
 ```
+
+`BatchOutcome` is marked `#[must_use]`. With `deny(unused_must_use)`,
+discarding the value after `.await?` fails to compile. Inspect the slots or
+call `into_result()` to treat any failed publish as a batch failure.
 
 Iterator-friendly form via the monomorphic extension trait:
 
@@ -189,14 +204,22 @@ caused-by error. Library code (and any custom backends) should prefer this
 over `EventBusError::Internal(format!("...: {err}"))` so consumers can walk
 `std::error::Error::source()`.
 
+Batched ACKs now report the backend error category to each waiter. Code
+matching only `Connection` should also handle e.g. `Timeout` and `Source`.
+For a shared cause, follow the error chain to the original backend error.
+If the ACK worker panics, graceful shutdown reports that failure unless an
+earlier delivery error takes precedence.
+
 ## Observability
 
 ```rust
 // New scopes
 ErrorScope::Drop          // subscription dropped without close
 ErrorScope::HandlerPanic  // delivery task panicked
+ErrorScope::Publish       // batch publish task panicked or was cancelled
+ErrorScope::AckFlush      // ACK batch failed or the worker panicked
 
-// New observer hook (default empty)
+// Panics use on_panic. A cancelled publish task uses on_error.
 trait ErrorObserver {
     fn on_panic(&self, scope: ErrorScope, payload: &str) {}
 }

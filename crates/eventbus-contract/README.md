@@ -9,16 +9,13 @@ This is the **facade crate**. It re-exports the contract traits from [`eventbus-
 
 ## Quickstart
 
-```toml
-[dependencies]
-eventbus-contract = { version = "0.2", features = ["redis"] }
-```
-
-For Go Watermill Redis Stream compatibility, enable the facade feature:
+This example uses the default `memory` feature. Add Tokio directly to your
+application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2.3", features = ["redis-watermill"] }
+eventbus-contract = "0.2.3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
 ```rust
@@ -50,9 +47,19 @@ async fn main() -> Result<(), EventBusError> {
     .max_in_flight(8)
     .build()?;
 
-    let _sub = bus.subscribe_with(cfg, Echo).await?;
+    let sub = bus.subscribe_with(cfg, Echo).await?;
+    sub.close().await?;
     Ok(())
 }
+```
+
+The example opens and closes a subscription. For Redis Streams, enable the
+`redis` feature on `eventbus-contract`. Choose `redis-watermill` to read Go
+Watermill entries and register the matching codec on the stream.
+
+```toml
+# Replace the facade dependency above for Watermill support.
+eventbus-contract = { version = "0.2.3", features = ["redis-watermill"] }
 ```
 
 ## Features

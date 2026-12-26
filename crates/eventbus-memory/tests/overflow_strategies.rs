@@ -8,25 +8,7 @@
 //! observable behaviour so a future change either updates the test or
 //! wires the variants intentionally.
 
-use std::sync::Arc;
-
-use eventbus_core::stream::{StreamBus, StreamBusOptions};
-use eventbus_core::{
-    BackpressurePolicy, BoxFuture, ConsumerBalanceMode, ConsumerGroup, DeliveryHandle,
-    EventBusError, Handler, OverflowStrategy, SubscriptionConfig, Topic,
-};
-use eventbus_memory::MemoryStreamBackend;
-
-struct NoopHandler;
-
-impl Handler for NoopHandler {
-    fn handle(
-        &self,
-        _delivery: Box<dyn DeliveryHandle>,
-    ) -> BoxFuture<'_, Result<(), EventBusError>> {
-        Box::pin(async { Ok(()) })
-    }
-}
+use eventbus_core::{BackpressurePolicy, OverflowStrategy};
 
 fn policy(strategy: OverflowStrategy) -> BackpressurePolicy {
     BackpressurePolicy {
@@ -52,8 +34,29 @@ fn each_overflow_variant_passes_validate() {
     }
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_overflow_variant_subscribes_via_competing_balance() {
+    use std::sync::Arc;
+
+    use eventbus_core::stream::{StreamBus, StreamBusOptions};
+    use eventbus_core::{
+        BoxFuture, ConsumerBalanceMode, ConsumerGroup, DeliveryHandle, EventBusError, Handler,
+        SubscriptionConfig, Topic,
+    };
+    use eventbus_memory::MemoryStreamBackend;
+
+    struct NoopHandler;
+
+    impl Handler for NoopHandler {
+        fn handle(
+            &self,
+            _delivery: Box<dyn DeliveryHandle>,
+        ) -> BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
     // Each variant must round-trip a `subscribe()` without surfacing a
     // policy-level rejection. This is the integration-side guarantee that
     // matches the unit-level `validate()` parity above.

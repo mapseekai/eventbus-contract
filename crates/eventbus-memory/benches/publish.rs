@@ -73,13 +73,14 @@ fn bench_publish_batch_100(c: &mut Criterion) {
                 (bus, msgs)
             },
             |(bus, msgs)| async move {
-                <StreamBus<MemoryStreamBackend> as Publisher>::publish_batch(
+                let outcome = <StreamBus<MemoryStreamBackend> as Publisher>::publish_batch(
                     &bus,
                     msgs,
                     PublishOptions::default(),
                 )
                 .await
                 .unwrap();
+                assert!(outcome.all_ok());
                 bus
             },
             BatchSize::PerIteration,
