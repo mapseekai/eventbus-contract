@@ -9,7 +9,7 @@
 //! docker run --rm -p 6379:6379 redis:7
 //!
 //! # Run the example
-//! cargo run --example 04_redis_backend
+//! cargo run -p eventbus-contract --features redis --example 04_redis_backend
 //! ```
 //!
 //! The wire format is JSON-compatible with the Go `StreamBus`:

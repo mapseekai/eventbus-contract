@@ -4,14 +4,9 @@
 //! NOTE: a proptest-based round-trip for the AckFlusher is deferred to 0.3
 //! (we have not pulled in `proptest` as a dev-dep yet).
 
-use std::sync::Arc;
-
-use eventbus_core::stream::{StreamBus, StreamBusOptions};
 use eventbus_core::{
-    BackpressurePolicy, BoxFuture, ConsumerBalanceMode, ConsumerGroup, DeliveryHandle,
-    EventBusError, Handler, OverflowStrategy, SubscriberExt, SubscriptionConfig, Topic,
+    BackpressurePolicy, ConsumerGroup, OverflowStrategy, SubscriptionConfig, Topic,
 };
-use eventbus_memory::MemoryStreamBackend;
 
 #[test]
 fn build_rejects_when_dependent_field_invalid() {
@@ -34,8 +29,17 @@ fn build_rejects_when_dependent_field_invalid() {
     );
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test]
 async fn fan_out_subscribe_is_rejected() {
+    use std::sync::Arc;
+
+    use eventbus_core::stream::{StreamBus, StreamBusOptions};
+    use eventbus_core::{
+        BoxFuture, ConsumerBalanceMode, DeliveryHandle, EventBusError, Handler, SubscriberExt,
+    };
+    use eventbus_memory::MemoryStreamBackend;
+
     let backend = Arc::new(MemoryStreamBackend::default());
     let bus = StreamBus::new(backend, StreamBusOptions::default()).expect("bus");
 

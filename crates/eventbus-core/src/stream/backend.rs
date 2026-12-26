@@ -81,9 +81,9 @@ pub trait StreamBackend: Send + Sync + 'static {
     /// - Returning `Ok(())` means the whole batch was accepted by the server.
     ///   It does *not* prove every ID existed in the PEL — Redis silently
     ///   ignores unknown IDs. Callers must treat this as at-least-once.
-    /// - An `Err` signals the batch did not reach the server, so the caller
-    ///   should surface the same error to every waiter; messages will be
-    ///   re-claimed on the next cycle.
+    /// - On `Err` every waiter receives the same error category and can
+    ///   follow its cause. Some IDs may already have been acknowledged,
+    ///   especially with the serial fallback. Only pending IDs can be reclaimed.
     fn ack_many(
         &self,
         stream: &str,

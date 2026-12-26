@@ -609,7 +609,8 @@ impl SubscriptionConfig {
             self.max_in_flight = 1;
         }
         if self.max_pending_acks == 0 {
-            self.max_pending_acks = self.max_in_flight * 2;
+            // Leave zero invalid if the derived limit cannot be represented.
+            self.max_pending_acks = self.max_in_flight.checked_mul(2).unwrap_or(0);
         }
         if self.retry_backoff.is_zero() {
             self.retry_backoff = Duration::from_millis(100);
@@ -687,15 +688,19 @@ pub trait Delivery: DeliveryInspector + Send + Sync {
     fn message(&self) -> &Message;
 }
 
-/// Finalize a delivery exactly once.
+/// Explicitly finalize a delivery at most once per handle.
 ///
 /// Each method consumes `Box<Self>`, so the compiler guarantees a delivery is
 /// finalized at most once: a handler that calls `ack()` cannot call `nack()`
 /// or `retry()` after — the box is already moved.
 ///
-/// Dropping the box without calling any of these is also valid: the message
-/// is left un-acked and will be reclaimed by the backend after the
-/// configured idle timeout.
+/// If the handler drops the handle without an explicit action, [`AckMode`]
+/// determines what happens:
+/// - `Manual` leaves the message pending and eligible for idle reclaim.
+/// - `AutoOnReceive` has already acknowledged it before invoking the handler.
+/// - `AutoOnHandlerSuccess` attempts an ACK on a normal `Ok` return or a
+///   retry on `Err`. Either operation can fail, including when retries are
+///   exhausted without a dead-letter topic.
 pub trait DeliveryControl: Send {
     fn ack(self: Box<Self>) -> crate::BoxFuture<'static, Result<(), EventBusError>>;
     fn nack(
@@ -780,8 +785,18 @@ impl From<String> for MessageId {
     }
 }
 
-/// Per-message result for `publish_batch`. PR 5 will populate `results`
-/// during a full re-implementation that no longer fails fast.
+/// One result per input, in input order. A successful batch call may contain
+/// individual failures. Inspect the results or use [`Self::into_result`].
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// # use eventbus_core::{Publisher, PublishOptions, EventBusError};
+/// # async fn publish(publisher: &dyn Publisher) -> Result<(), EventBusError> {
+/// publisher.publish_batch(vec![], PublishOptions::default()).await?;
+/// # Ok(())
+/// # }
+/// ```
+#[must_use = "individual publishes can fail; inspect results or call into_result()"]
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct BatchOutcome {
@@ -993,6 +1008,22 @@ mod tests {
     }
     fn group() -> ConsumerGroup {
         ConsumerGroup::new("cg.test").expect("group")
+    }
+
+    #[test]
+    fn pending_ack_default_checks_overflow_without_changing_explicit_limits() {
+        let builder = |n| SubscriptionConfig::builder(topic(), group()).max_in_flight(n);
+        for n in [4, usize::MAX / 2] {
+            assert_eq!(builder(n).build().unwrap().max_pending_acks(), n * 2);
+        }
+        for n in [usize::MAX / 2 + 1, usize::MAX] {
+            assert!(matches!(
+                builder(n).build(),
+                Err(EventBusError::Validation(_))
+            ));
+            let cfg = builder(n).max_pending_acks(n).build().unwrap();
+            assert_eq!(cfg.max_pending_acks(), n);
+        }
     }
 
     #[test]

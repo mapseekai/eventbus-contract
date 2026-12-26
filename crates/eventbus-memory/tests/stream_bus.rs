@@ -14,6 +14,7 @@ use eventbus_core::{
     AckMode, DeliveryHandle, EventBusError, Handler, Headers, Message, PartialDeliveryState,
     PublishOptions,
 };
+#[cfg(feature = "test-utils")]
 use eventbus_memory::MemoryStreamBackend;
 use tokio::sync::{mpsc, Mutex, Notify};
 use tokio::time::{sleep, timeout};
@@ -55,10 +56,12 @@ impl Handler for AutoAckHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct ManualAckHandler {
     tx: mpsc::Sender<()>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for ManualAckHandler {
     fn handle(
         &self,
@@ -74,11 +77,13 @@ impl Handler for ManualAckHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct RetryOnceHandler {
     attempts: Arc<AtomicUsize>,
     tx: mpsc::Sender<usize>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for RetryOnceHandler {
     fn handle(
         &self,
@@ -102,10 +107,12 @@ impl Handler for RetryOnceHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct ReceiveOnlyHandler {
     tx: mpsc::Sender<()>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for ReceiveOnlyHandler {
     fn handle(
         &self,
@@ -120,10 +127,12 @@ impl Handler for ReceiveOnlyHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct AckAndSignalHandler {
     tx: mpsc::Sender<()>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for AckAndSignalHandler {
     fn handle(
         &self,
@@ -139,10 +148,12 @@ impl Handler for AckAndSignalHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct NackHandler {
     tx: mpsc::Sender<()>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for NackHandler {
     fn handle(
         &self,
@@ -160,10 +171,12 @@ impl Handler for NackHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 struct ErrorHandler {
     attempts: Arc<AtomicUsize>,
 }
 
+#[cfg(feature = "test-utils")]
 impl Handler for ErrorHandler {
     fn handle(
         &self,
@@ -176,6 +189,7 @@ impl Handler for ErrorHandler {
     }
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_subscribe_auto_ack_drains_pending() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -222,6 +236,7 @@ async fn publish_subscribe_auto_ack_drains_pending() {
     assert_eq!(backend.pending_count("evt.user", "cg.auto-ack").await, 0);
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_ack_drains_pending() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -259,6 +274,7 @@ async fn manual_ack_drains_pending() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_redelivers_message_and_then_drains_pending() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -304,6 +320,7 @@ async fn retry_redelivers_message_and_then_drains_pending() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reclaims_pending_from_inactive_consumer() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -374,6 +391,7 @@ async fn reclaims_pending_from_inactive_consumer() {
     second_sub.close().await.expect("close second sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn nack_routes_to_dead_letter_stream() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -411,6 +429,7 @@ async fn nack_routes_to_dead_letter_stream() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_max_routes_to_dead_letter_stream() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -492,6 +511,7 @@ async fn retry_max_routes_to_dead_letter_stream() {
     );
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manual_ack_handler_error_does_not_auto_retry() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -549,6 +569,7 @@ async fn manual_ack_handler_error_does_not_auto_retry() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscribe_generates_consumer_name_when_empty() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -588,6 +609,7 @@ async fn subscribe_generates_consumer_name_when_empty() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn drop_subscription_stops_background_workers() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -623,6 +645,7 @@ async fn drop_subscription_stops_background_workers() {
     }
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscription_respects_max_in_flight_limit() {
     struct BlockingHandler {
@@ -706,6 +729,7 @@ async fn subscription_respects_max_in_flight_limit() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn group_start_id_zero_reads_existing_messages() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -751,6 +775,7 @@ async fn group_start_id_zero_reads_existing_messages() {
     sub.close().await.expect("close sub");
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_batch_rejects_oversize_payload_before_publishing_any_message() {
     // Topic invalidity is unreachable post-PR4 (Topic::new validates at
@@ -788,6 +813,7 @@ async fn publish_batch_rejects_oversize_payload_before_publishing_any_message() 
     assert_eq!(backend.stream_len("evt.batch.atomic").await, 1);
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_allows_empty_uid_to_match_go_parity() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -826,6 +852,7 @@ async fn publish_allows_empty_uid_to_match_go_parity() {
 /// Unified in-flight limiter: a running handler must hold its permit for the
 /// full duration of `handle()`. A slot-1 consumer that is still inside a
 /// blocked handler must not read another message until the handler returns.
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reclaimed_messages_consume_in_flight_budget() {
     struct BlockingHandler {
@@ -920,6 +947,8 @@ async fn reclaimed_messages_consume_in_flight_budget() {
 
 #[derive(Default)]
 struct FailingAckBackend {
+    panic_on_ack: bool,
+    group_creations: AtomicUsize,
     next_id: AtomicUsize,
     queue: Mutex<VecDeque<ClaimedMessage>>,
     notify: Notify,
@@ -964,6 +993,7 @@ impl StreamBackend for FailingAckBackend {
         _group: &str,
         _start_id: &str,
     ) -> Result<(), EventBusError> {
+        self.group_creations.fetch_add(1, Ordering::Relaxed);
         Ok(())
     }
 
@@ -1014,8 +1044,51 @@ impl StreamBackend for FailingAckBackend {
         _group: &str,
         _message_id: &str,
     ) -> Result<(), EventBusError> {
+        assert!(!self.panic_on_ack, "injected ACK panic");
         Err(EventBusError::Connection("ack failed".into()))
     }
+}
+
+#[tokio::test]
+async fn subscription_checks_semaphore_limit_before_creating_group() {
+    use eventbus_core::{
+        BackpressurePolicy, ConsumerGroup, OverflowStrategy, SubscriptionConfig, Topic,
+    };
+    use tokio::sync::Semaphore;
+
+    let backend = Arc::new(FailingAckBackend::default());
+    let bus = StreamBus::new(backend.clone(), StreamBusOptions::default()).unwrap();
+    let (tx, _rx) = mpsc::channel(1);
+    let config = || {
+        SubscriptionConfig::builder(
+            Topic::new("evt.limit").unwrap(),
+            ConsumerGroup::new("cg.limit").unwrap(),
+        )
+    };
+    for limit in [Semaphore::MAX_PERMITS + 1, usize::MAX] {
+        let cfg = config()
+            .max_in_flight(limit)
+            .max_pending_acks(limit)
+            .build()
+            .unwrap();
+        let result = bus.subscribe(cfg, AutoAckHandler { tx: tx.clone() }).await;
+        assert!(matches!(result, Err(EventBusError::Validation(_))));
+    }
+    assert_eq!(backend.group_creations.load(Ordering::Relaxed), 0);
+
+    // Exercise the exact inclusive limit without reserving a huge read batch.
+    let cfg = config()
+        .backpressure(BackpressurePolicy {
+            max_in_flight: Semaphore::MAX_PERMITS,
+            max_pending_acks: usize::MAX,
+            max_batch_size: 1,
+            overflow_strategy: OverflowStrategy::Reject,
+        })
+        .build()
+        .unwrap();
+    let sub = bus.subscribe(cfg, AutoAckHandler { tx }).await.unwrap();
+    sub.close().await.unwrap();
+    assert_eq!(backend.group_creations.load(Ordering::Relaxed), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1059,6 +1132,93 @@ async fn subscription_close_surfaces_background_delivery_errors() {
     assert!(matches!(err, EventBusError::Connection(_)));
 }
 
+#[tokio::test]
+async fn close_surfaces_ack_task_panic_but_not_manual_handler_errors() {
+    struct Manual(mpsc::Sender<EventBusError>);
+    impl Handler for Manual {
+        fn handle(
+            &self,
+            d: Box<dyn DeliveryHandle>,
+        ) -> eventbus_core::BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async move {
+                self.0.send(d.ack().await.unwrap_err()).await.unwrap();
+                Err(EventBusError::Internal("handler failed".into()))
+            })
+        }
+    }
+
+    for panic_on_ack in [false, true] {
+        let backend = Arc::new(FailingAckBackend {
+            panic_on_ack,
+            ..Default::default()
+        });
+        let bus =
+            StreamBus::new(backend, StreamBusOptions::default().with_ack_batch_size(1)).unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let cfg = eventbus_core::SubscriptionConfig::builder(
+            eventbus_core::Topic::new("ack").unwrap(),
+            eventbus_core::ConsumerGroup::new("group").unwrap(),
+        )
+        .ack_mode(AckMode::Manual)
+        .build()
+        .unwrap();
+        let sub = bus.subscribe(cfg, Manual(tx)).await.unwrap();
+        bus.publish(message("ack", "1"), PublishOptions::default())
+            .await
+            .unwrap();
+        let err = timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let result = timeout(Duration::from_secs(2), sub.close()).await.unwrap();
+        assert!(!sub.is_running());
+        if panic_on_ack {
+            assert!(matches!(err, EventBusError::Internal(_)));
+            let EventBusError::Source { source, .. } = result.unwrap_err() else {
+                panic!("expected the ACK task's join error");
+            };
+            assert!(source
+                .downcast_ref::<tokio::task::JoinError>()
+                .unwrap()
+                .is_panic());
+        } else {
+            assert!(matches!(err, EventBusError::Connection(_)));
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn auto_ack_delivery_failure_precedes_the_ack_worker_panic() {
+    let backend = Arc::new(FailingAckBackend {
+        panic_on_ack: true,
+        ..Default::default()
+    });
+    let bus = StreamBus::new(backend, StreamBusOptions::default().with_ack_batch_size(1)).unwrap();
+    let (tx, mut rx) = mpsc::channel(1);
+    let cfg = eventbus_core::SubscriptionConfig::builder(
+        eventbus_core::Topic::new("ack").unwrap(),
+        eventbus_core::ConsumerGroup::new("group").unwrap(),
+    )
+    .ack_mode(AckMode::AutoOnHandlerSuccess)
+    .build()
+    .unwrap();
+    let sub = bus.subscribe(cfg, AutoAckHandler { tx }).await.unwrap();
+    bus.publish(message("ack", "1"), PublishOptions::default())
+        .await
+        .unwrap();
+    timeout(Duration::from_secs(2), rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let err = timeout(Duration::from_secs(2), sub.close())
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(matches!(err, EventBusError::Internal(msg) if msg == "ack flusher dropped response"));
+    assert!(!sub.is_running());
+}
+
 #[derive(Default)]
 struct ParallelPublishBackend {
     next_id: AtomicUsize,
@@ -1076,7 +1236,8 @@ impl StreamBackend for ParallelPublishBackend {
         Ok(())
     }
 
-    async fn publish(&self, _stream: &str, _message: Message) -> Result<String, EventBusError> {
+    async fn publish(&self, _stream: &str, message: Message) -> Result<String, EventBusError> {
+        assert!(!message.uid.starts_with("panic-"), "injected publish panic");
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self
             .max_active
@@ -1120,6 +1281,52 @@ impl StreamBackend for ParallelPublishBackend {
     }
 }
 
+#[tokio::test]
+async fn batch_panics_keep_their_slots_and_report_the_publish_scope() {
+    #[derive(Default)]
+    struct Recorder(std::sync::Mutex<Vec<ErrorScope>>);
+    impl ErrorObserver for Recorder {
+        fn on_error(&self, _: ErrorScope, _: &EventBusError) {}
+        fn on_panic(&self, scope: ErrorScope, _: &str) {
+            self.0.lock().unwrap().push(scope);
+        }
+    }
+    let observer = Arc::new(Recorder::default());
+    let opts = StreamBusOptions::default()
+        .with_publish_batch_parallelism(2)
+        .with_error_observer(observer.clone());
+    let mut bad = message("batch", "bad");
+    bad.payload = vec![0; opts.max_payload_bytes + 1].into();
+    let bus = StreamBus::new(Arc::new(ParallelPublishBackend::default()), opts).unwrap();
+    assert!(bus
+        .publish_batch(vec![], PublishOptions::default())
+        .await
+        .unwrap()
+        .results
+        .is_empty());
+    let msgs = vec![
+        message("batch", "first"),
+        message("batch", "panic-1"),
+        bad,
+        message("batch", "panic-2"),
+        message("batch", "last"),
+    ];
+    let out = bus
+        .publish_batch(msgs, PublishOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(out.results.len(), 5);
+    assert!(out.results[0].is_ok() && out.results[4].is_ok());
+    for i in [1, 3] {
+        assert!(
+            matches!(&out.results[i], Err(EventBusError::Internal(s)) if s == "publish task did not complete")
+        );
+    }
+    assert!(matches!(out.results[2], Err(EventBusError::Validation(_))));
+    let scopes = observer.0.lock().unwrap();
+    assert_eq!(*scopes, [ErrorScope::Publish; 2]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_batch_uses_parallel_publishes() {
     let backend = Arc::new(ParallelPublishBackend::default());
@@ -1134,7 +1341,9 @@ async fn publish_batch_uses_parallel_publishes() {
 
     bus.publish_batch(messages, PublishOptions::default())
         .await
-        .expect("publish batch");
+        .expect("publish batch")
+        .into_result()
+        .expect("all messages published");
 
     assert!(backend.max_active.load(Ordering::SeqCst) > 1);
 }
@@ -1283,7 +1492,9 @@ async fn auto_ack_uses_batched_xack() {
         .collect();
     bus.publish_batch(msgs, PublishOptions::default())
         .await
-        .expect("publish batch");
+        .expect("publish batch")
+        .into_result()
+        .expect("all messages published");
 
     for _ in 0..TOTAL {
         timeout(Duration::from_secs(2), rx.recv())
@@ -1321,6 +1532,7 @@ async fn auto_ack_uses_batched_xack() {
     );
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn publish_rejects_oversize_payload() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -1344,6 +1556,7 @@ async fn publish_rejects_oversize_payload() {
     assert_eq!(backend.stream_len("evt.size").await, 0);
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn retry_exhausted_without_dlq_returns_error() {
     struct AlwaysRetryHandler {
@@ -1421,6 +1634,7 @@ async fn retry_exhausted_without_dlq_returns_error() {
     sub.close().await.ok();
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_generated_consumer_name_has_random_suffix() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -1459,6 +1673,7 @@ async fn auto_generated_consumer_name_has_random_suffix() {
     sub_b.close().await.ok();
 }
 
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn subscription_is_running_flips_on_close() {
     let backend = Arc::new(MemoryStreamBackend::default());
@@ -1550,10 +1765,7 @@ async fn error_observer_receives_ack_flush_failures() {
 
     let _ = sub.close().await; // returns Err because of the failing ack
     let scopes = recorder.scopes.lock().await.clone();
-    assert!(
-        scopes.contains(&ErrorScope::AckFlush),
-        "expected AckFlush observation, saw: {scopes:?}"
-    );
+    assert_eq!(scopes, [ErrorScope::AckFlush]);
 }
 
 /// Regression for the limiter-cap bug: with `max_in_flight: 1` and the
@@ -1561,6 +1773,7 @@ async fn error_observer_receives_ack_flush_failures() {
 /// run two handlers concurrently. Earlier code sized the limiter as
 /// `max(max_pending_acks, max_in_flight)` and would silently allow 2 concurrent
 /// handlers under the documented configuration.
+#[cfg(feature = "test-utils")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn default_max_pending_acks_does_not_inflate_handler_concurrency() {
     struct H {

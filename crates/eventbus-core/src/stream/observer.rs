@@ -39,8 +39,8 @@ pub enum ErrorScope {
     /// The reclaim task failed to fetch idle pending entries; the task will
     /// back off and retry.
     Reclaim,
-    /// A batched ack flush to the backend failed. The waiters got the error
-    /// via their oneshot channels; this hook fires once for the whole batch.
+    /// An ACK batch failed (one error per batch) or its worker panicked
+    /// during processing (reported when the subscription joins the worker).
     AckFlush,
     /// Subscription was dropped without `close()` having been called. Fired
     /// at most once from the [`Drop`] impl on `StreamSubscription`.
@@ -49,6 +49,8 @@ pub enum ErrorScope {
     /// [`ErrorObserver::on_panic`]; this scope tags any associated
     /// `on_error` invocation.
     HandlerPanic,
+    /// A batch publish task panicked or was cancelled.
+    Publish,
 }
 
 /// Receives bus-level transient errors so they can be surfaced to metrics
@@ -60,7 +62,7 @@ pub enum ErrorScope {
 pub trait ErrorObserver: Send + Sync {
     fn on_error(&self, scope: ErrorScope, err: &EventBusError);
 
-    /// Called when a delivery task panics. Default empty for backwards
-    /// compatibility — implementors can override to route to crash metrics.
+    /// Called when a delivery, batch publish, or ACK task panics. The scope
+    /// identifies the task. Override this no-op to record crash metrics.
     fn on_panic(&self, _scope: ErrorScope, _payload: &str) {}
 }

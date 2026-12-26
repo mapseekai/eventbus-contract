@@ -398,7 +398,7 @@ impl RedisBackend {
             }
             let attempt = u32::try_from(deliveries)
                 .ok()
-                .and_then(|n| retry_attempt(&claimed.message).checked_add(n));
+                .and_then(|n| delivery_attempt(&claimed.message, n));
             let timestamps = chrono::DateTime::from_timestamp_millis(first)
                 .zip(chrono::DateTime::from_timestamp_millis(last));
             match (attempt, timestamps) {
@@ -770,7 +770,7 @@ fn decode_entry(
     // `trace_context()` without each call re-reading headers.
     message.normalize();
 
-    let Some(attempt) = retry_attempt(&message).checked_add(1) else {
+    let Some(attempt) = delivery_attempt(&message, 1) else {
         return FetchedEntry::Malformed {
             id,
             error: EventBusError::Serialization("delivery attempt overflow".into()),
@@ -884,11 +884,23 @@ fn redis_value_to_bytes(value: Value) -> Result<Vec<u8>, redis::RedisError> {
     }
 }
 
-fn retry_attempt(msg: &Message) -> u32 {
-    msg.headers
-        .get(HEADER_RETRY_ATTEMPT)
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
+fn delivery_attempt(message: &Message, deliveries: u32) -> Option<u32> {
+    let Some(raw) = message.headers.get(HEADER_RETRY_ATTEMPT) else {
+        return Some(deliveries);
+    };
+    match raw.parse::<u32>() {
+        Ok(retries) => retries.checked_add(deliveries),
+        // Only an out-of-range decimal counter is malformed. Preserve the
+        // historical fallback for non-numeric headers, even after a long prefix.
+        Err(_) => {
+            let digits = raw.strip_prefix('+').unwrap_or(raw);
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                None
+            } else {
+                Some(deliveries)
+            }
+        }
+    }
 }
 
 /// Redis returns `ERR BUSYGROUP ...` when a consumer group already exists.

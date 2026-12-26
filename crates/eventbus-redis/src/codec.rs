@@ -1,4 +1,4 @@
-//! Built-in [`Codec`](eventbus_core::Codec) implementations for the
+//! Built-in [`Codec`] implementations for the
 //! `eventbus-redis` crate.
 //!
 //! Currently:
@@ -60,7 +60,7 @@ pub trait RedisStreamCodec: Send + Sync {
 }
 
 /// Redis stream wrapper that stores the output of any core byte-level
-/// [`Codec`] in a single [`REDIS_FIELD_MESSAGE`] field, and preserves the
+/// [`Codec`] in a single `message` field, and preserves the
 /// wrapped wire codec identity in [`Self::name`].
 ///
 /// With the default [`JsonCodec`] inner codec this matches the Go

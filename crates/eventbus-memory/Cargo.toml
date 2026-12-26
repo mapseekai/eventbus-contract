@@ -22,6 +22,47 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 criterion.workspace = true
 
+[[test]]
+name = "auto_on_receive_order"
+required-features = ["test-utils"]
+
+[[test]]
+name = "finalize_typesafe"
+required-features = ["test-utils"]
+
+[[test]]
+name = "forget_consumer"
+required-features = ["test-utils"]
+
+[[test]]
+name = "observer"
+required-features = ["test-utils"]
+
+[[test]]
+name = "parallel_subscribers"
+required-features = ["test-utils"]
+
+[[test]]
+name = "poison_pill"
+required-features = ["test-utils"]
+
+[[test]]
+name = "publish_batch_parallelism"
+required-features = ["test-utils"]
+
+[[test]]
+name = "retry_no_dlq"
+required-features = ["test-utils"]
+
+[[test]]
+name = "review_fixes"
+required-features = ["test-utils"]
+
+[[test]]
+name = "review_regressions"
+required-features = ["test-utils"]
+
 [[bench]]
 name = "publish"
 harness = false
+required-features = ["test-utils"]
