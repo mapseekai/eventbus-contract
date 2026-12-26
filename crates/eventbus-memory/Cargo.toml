@@ -9,14 +9,16 @@ description = "In-process StreamBackend for testing the event bus"
 
 [features]
 default = ["test-utils"]
-test-utils = []
+test-utils = ["dep:eventbus-core", "dep:chrono", "dep:tokio"]
 
 [dependencies]
-eventbus-core = { path = "../eventbus-core", version = "0.2.3" }
-chrono.workspace = true
-tokio.workspace = true
+eventbus-core = { path = "../eventbus-core", version = "0.2.3", optional = true }
+chrono = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 
 [dev-dependencies]
+eventbus-core = { path = "../eventbus-core", version = "0.2.3" }
+chrono.workspace = true
 bytes.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

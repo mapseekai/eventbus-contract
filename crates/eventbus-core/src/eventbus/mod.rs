@@ -1,6 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -83,6 +84,14 @@ impl AsRef<str> for Topic {
     }
 }
 
+impl FromStr for Topic {
+    type Err = EventBusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
+}
+
 impl TryFrom<&str> for Topic {
     type Error = EventBusError;
     fn try_from(s: &str) -> Result<Self, Self::Error> {
@@ -150,6 +159,14 @@ impl std::fmt::Display for ConsumerGroup {
 impl AsRef<str> for ConsumerGroup {
     fn as_ref(&self) -> &str {
         &self.0
+    }
+}
+
+impl FromStr for ConsumerGroup {
+    type Err = EventBusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
     }
 }
 
@@ -231,6 +248,14 @@ impl std::fmt::Display for ConsumerName {
 impl AsRef<str> for ConsumerName {
     fn as_ref(&self) -> &str {
         &self.0
+    }
+}
+
+impl FromStr for ConsumerName {
+    type Err = EventBusError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
     }
 }
 
@@ -1064,6 +1089,35 @@ mod tests {
 #[cfg(test)]
 mod topic_tests {
     use super::*;
+
+    #[test]
+    fn parsing_names_preserves_try_from_validation() {
+        let value = "orders.created";
+        assert_eq!(
+            value.parse::<Topic>().unwrap(),
+            Topic::try_from(value).unwrap()
+        );
+        assert_eq!(
+            value.parse::<ConsumerGroup>().unwrap(),
+            ConsumerGroup::try_from(value).unwrap()
+        );
+        assert_eq!(
+            value.parse::<ConsumerName>().unwrap(),
+            ConsumerName::try_from(value).unwrap()
+        );
+        assert!(matches!(
+            "orders\ncreated".parse::<Topic>(),
+            Err(EventBusError::Validation(_))
+        ));
+        assert!(matches!(
+            " ".parse::<ConsumerGroup>(),
+            Err(EventBusError::Validation(_))
+        ));
+        assert!(matches!(
+            "".parse::<ConsumerName>(),
+            Err(EventBusError::Validation(_))
+        ));
+    }
 
     #[test]
     fn topic_rejects_empty() {

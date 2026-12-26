@@ -141,6 +141,8 @@ let cfg = SubscriptionConfig::builder(
 ```
 
 All four newtypes are `#[repr(transparent)]` over `String`.
+For `Topic`, `ConsumerGroup` and `ConsumerName`, `str::parse` uses the same
+validation as `TryFrom<&str>`. Existing `try_from` calls continue to work.
 
 ## `publish_batch` returns `BatchOutcome`
 

@@ -1239,11 +1239,7 @@ impl StreamBackend for ParallelPublishBackend {
     async fn publish(&self, _stream: &str, message: Message) -> Result<String, EventBusError> {
         assert!(!message.uid.starts_with("panic-"), "injected publish panic");
         let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-        let _ = self
-            .max_active
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
-                Some(current.max(active))
-            });
+        self.max_active.fetch_max(active, Ordering::SeqCst);
         sleep(Duration::from_millis(25)).await;
         self.active.fetch_sub(1, Ordering::SeqCst);
         Ok(format!("{}-0", self.next_id.fetch_add(1, Ordering::SeqCst)))
@@ -1449,9 +1445,7 @@ impl StreamBackend for BatchAckBackend {
         let n = message_ids.len();
         self.ack_many_calls.fetch_add(1, Ordering::SeqCst);
         self.ack_many_total_ids.fetch_add(n, Ordering::SeqCst);
-        let _ = self
-            .ack_many_max_batch
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |cur| Some(cur.max(n)));
+        self.ack_many_max_batch.fetch_max(n, Ordering::SeqCst);
         async { Ok(()) }
     }
 }
@@ -1789,9 +1783,7 @@ async fn default_max_pending_acks_does_not_inflate_handler_concurrency() {
         ) -> eventbus_core::BoxFuture<'_, Result<(), EventBusError>> {
             Box::pin(async move {
                 let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
-                let _ = self
-                    .peak
-                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |p| Some(p.max(now)));
+                self.peak.fetch_max(now, Ordering::SeqCst);
                 self.started_tx.send(()).await.ok();
                 self.release.notified().await;
                 self.in_flight.fetch_sub(1, Ordering::SeqCst);
