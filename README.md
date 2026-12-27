@@ -11,7 +11,7 @@ The project guide is published at
 [mapseekai.github.io/eventbus-contract](https://mapseekai.github.io/eventbus-contract/).
 Use it for installation, backend guides, delivery semantics, configuration
 constraints, and contributor documentation. Exact API signatures remain on
-[docs.rs](https://docs.rs/eventbus-contract/0.2.4/eventbus_contract/).
+[docs.rs](https://docs.rs/eventbus-contract/0.2.5/eventbus_contract/).
 
 ## Workspace layout
 
@@ -44,7 +44,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.2.4"
+eventbus-contract = "0.2.5"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -86,7 +86,7 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.2.4", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.2.5", features = ["redis-watermill"] }
 ```
 
 ## Migrating from `eventbus-contract` 0.1
