@@ -21,4 +21,4 @@ retry 和 reclaim 协调。`StreamBackend` owns storage operations：它负责 g
 `Publisher + Subscriber` contract。
 
 `eventbus-contract` 是应用入口；它按 feature re-export 已发布的 core、memory 与 Redis crate。
-`eventbus-outbox`、`eventbus-integration` 在 0.3.0 中仍仅限工作区使用。
+`eventbus-outbox`、`eventbus-integration` 在 0.3.1 中仍仅限工作区使用。

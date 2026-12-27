@@ -16,11 +16,11 @@
 //! - [`AutoDetectRedisStreamCodec`] - read-only codec that tries registered
 //!   stream codecs in order, useful for opt-in mixed-format streams.
 //!
-//! Enable via `eventbus-contract = { version = "0.3.0", features = ["redis"] }`.
+//! Enable via `eventbus-contract = { version = "0.3.1", features = ["redis"] }`.
 //! Pair with [`StreamBus`](eventbus_core::stream::StreamBus) to obtain a
 //! `Publisher + Subscriber`. The `tls` feature wires `redis` over native-TLS.
 //! For Watermill compatibility through the facade, enable
-//! `eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }`
+//! `eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }`
 //! and register the Watermill read codec on the stream that consumes Go
 //! Watermill entries.
 

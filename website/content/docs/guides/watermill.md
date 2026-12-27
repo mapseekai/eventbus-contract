@@ -9,7 +9,7 @@ weight: 30
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
 ```
 
 这个 Feature 会启用 Redis 后端及 Watermill codec。迁移 facade crate 与 Feature 的背景见
@@ -26,9 +26,9 @@ codec；相关实现和字段映射见
 [`crates/eventbus-redis/src/codec.rs`](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/src/codec.rs)。
 具体 API 签名以 [docs.rs](https://docs.rs/eventbus-redis) 为准。
 
-## 按流补齐 metadata（尚未发布）
+## 按流补齐 metadata（自 0.3.1 起）
 
-以下示例需要包含新编码器的源码版本，0.3.0 尚不支持。启用 `redis-watermill` 后，
+从 0.3.0 升级无需改动已有配置。启用 `redis-watermill` 后，
 为需要补齐字段的流显式注册写入器。默认 JSON 和原有 `WatermillStreamCodec` 行为保持不变。
 死信流如需相同格式，也要单独注册。
 
@@ -59,6 +59,11 @@ fn configure(backend: &RedisBackend) {
 不会为缺少对应头的 `kind` 和 `source` 补写解码默认值 `watermill.message` 和 `watermill`。
 如需显式传递这两个值，请设置对应头。更换 UID 或移除标记后，这两个值会视为显式值。
 缺少幂等键时，解码器仍用 UUID 补齐。
+
+例如，发送端设置 `kind = "order.created"` 和 `source = "checkout"`，且未提供对应头时，
+Go 消费端可通过 `msg.Metadata.Get("event_type")` 和 `msg.Metadata.Get("producer")`
+读取这两个值。若已设置 `type = "order.created"`，写入器只保留 `type`，不会再添加
+`event_type`。接收方只读取规范键时，请在发送前统一别名。
 
 ## 自动识别只用于读取
 

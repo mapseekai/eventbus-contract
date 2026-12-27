@@ -7,13 +7,16 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Redis Streams StreamBackend for the event bus"
 
+[package.metadata.docs.rs]
+features = ["watermill"]
+
 [features]
 default = []
 tls = ["redis/tls-native-tls", "redis/tokio-native-tls-comp"]
 watermill = ["dep:rmp-serde"]
 
 [dependencies]
-eventbus-core = { path = "../eventbus-core", version = "0.3.0" }
+eventbus-core = { path = "../eventbus-core", version = "0.3.1" }
 bytes.workspace = true
 chrono.workspace = true
 dashmap.workspace = true

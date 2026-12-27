@@ -9,6 +9,9 @@ description = "Event bus contract — facade crate re-exporting backends and hel
 keywords = ["eventbus", "event-driven", "messaging", "redis", "streams"]
 categories = ["asynchronous", "network-programming"]
 
+[package.metadata.docs.rs]
+features = ["redis-watermill"]
+
 [features]
 default = ["memory"]
 memory = ["dep:eventbus-memory"]
@@ -18,9 +21,9 @@ tracing = ["eventbus-core/tracing"]
 # Outbox and integration remain workspace-only.
 
 [dependencies]
-eventbus-core = { path = "../eventbus-core", version = "0.3.0" }
-eventbus-memory = { path = "../eventbus-memory", version = "0.3.0", optional = true }
-eventbus-redis = { path = "../eventbus-redis", version = "0.3.0", optional = true }
+eventbus-core = { path = "../eventbus-core", version = "0.3.1" }
+eventbus-memory = { path = "../eventbus-memory", version = "0.3.1", optional = true }
+eventbus-redis = { path = "../eventbus-redis", version = "0.3.1", optional = true }
 
 [dev-dependencies]
 bytes.workspace = true

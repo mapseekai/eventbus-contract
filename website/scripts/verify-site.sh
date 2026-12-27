@@ -111,7 +111,7 @@ require_text "${public_dir}/index.html" "<link rel=canonical href=https://mapsee
 require_regex "${public_dir}/index.html" '<link[^>]+href=/eventbus-contract/scss/[^ >]+\.css[^>]+rel=stylesheet'
 require_regex "${public_dir}/index.html" '<script[^>]+src=/eventbus-contract/js/[^ >]+\.js'
 require_regex "${public_dir}/index.html" 'data-td-index-src=/eventbus-contract/offline-search-index\.[^ >]+\.json'
-require_text "${public_dir}/index.html" "href=https://docs.rs/eventbus-contract/0.3.0/eventbus_contract/"
+require_text "${public_dir}/index.html" "href=https://docs.rs/eventbus-contract/0.3.1/eventbus_contract/"
 require_text "${public_dir}/llms.txt" "文档"
 require_text "${public_dir}/robots.txt" "Allow: /"
 require_text "${public_dir}/robots.txt" "Sitemap:"
@@ -138,6 +138,7 @@ require_text "${public_dir}/docs/guides/redis/index.md" "eventbus_contract::redi
 require_text "${public_dir}/docs/guides/redis/index.md" "Pending Entries List"
 require_text "${public_dir}/docs/guides/redis/index.md" "重新认领"
 require_text "${public_dir}/docs/guides/watermill/index.md" "redis-watermill"
+require_text "${public_dir}/docs/guides/watermill/index.md" "WatermillMetadataCodec"
 require_text "${public_dir}/docs/guides/competing-consumers/index.md" "max_in_flight"
 require_file "${public_dir}/docs/concepts/message-envelope/index.html"
 require_file "${public_dir}/docs/concepts/contracts/index.html"

@@ -20,7 +20,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.3.0"
+eventbus-contract = "0.3.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -65,8 +65,28 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
 ```
+
+To write routing and schema metadata for Go consumers, configure the stream
+before publishing. Enabling the feature alone keeps the JSON writer.
+
+```rust
+use eventbus_contract::redis::{RedisBackend, WatermillMetadataCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    backend.set_watermill_read_stream("orders");
+    backend.set_stream_write_codec("orders", Arc::new(WatermillMetadataCodec));
+}
+```
+
+For example, a message with kind `order.created` and source `checkout` supplies
+`event_type=order.created` and `producer=checkout` when these keys and their
+aliases are absent. Equal aliases keep their original names. Conflicting
+values fail before XADD. Configure dead-letter streams separately.
+See the [Watermill guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/)
+for all six mappings and forwarding rules.
 
 ## Features
 
@@ -77,7 +97,7 @@ eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
 | `redis-watermill` | no | `eventbus-redis/watermill` for Go Watermill Redis Stream entries |
 | `tracing` | no | `tracing` instrumentation on hot paths |
 
-The outbox and integration crates remain workspace-only in 0.3.0.
+The outbox and integration crates remain workspace-only in 0.3.1.
 
 ## Workspace
 

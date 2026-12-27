@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.3.1 - 2026-12-27
 
 - Add an opt-in Redis `WatermillMetadataCodec` to fill routing and schema metadata and reject conflicting aliases. Default JSON and existing Watermill encoding stay unchanged.
+- Verify mapped fields during cross-codec retries via the defaulted `RedisStreamCodec::retry_metadata_matches` method. Existing implementations need no changes.
+- See the [Watermill guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/) for configuration, aliases and forwarding rules.
 
 ## 0.3.0 - 2026-12-27
 

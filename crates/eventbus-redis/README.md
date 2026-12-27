@@ -9,7 +9,7 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.0", features = ["redis"] }
+eventbus-contract = { version = "0.3.1", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -43,7 +43,7 @@ For Watermill-produced streams, enable the feature and register the codec per st
 
 ```toml
 [dependencies]
-eventbus-redis = { version = "0.3.0", features = ["watermill"] }
+eventbus-redis = { version = "0.3.1", features = ["watermill"] }
 ```
 
 ```rust
@@ -76,7 +76,7 @@ backend.set_auto_detect_read_stream("mapset.mixed");
 
 Auto-detect is read-only. It tries matching codecs in order and can continue to later codecs if an earlier matching codec fails to decode. Writes still use the stream write codec, defaulting to the eventbus JSON `"message"` field.
 
-## Opt-in Watermill metadata (unreleased)
+## Opt-in Watermill metadata (since 0.3.1)
 
 Enable `watermill` directly or `redis-watermill` through the facade. The
 default JSON writer and `WatermillStreamCodec` keep their existing behavior.

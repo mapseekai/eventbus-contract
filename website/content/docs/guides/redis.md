@@ -9,7 +9,7 @@ Redis 后端需要 Redis 服务和 facade crate 的 `redis` Feature：
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.0", features = ["redis"] }
+eventbus-contract = { version = "0.3.1", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp", "streams"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
