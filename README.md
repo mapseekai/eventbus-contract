@@ -11,7 +11,7 @@ The project guide is published at
 [mapseekai.github.io/eventbus-contract](https://mapseekai.github.io/eventbus-contract/).
 Use it for installation, backend guides, delivery semantics, configuration
 constraints, and contributor documentation. Exact API signatures remain on
-[docs.rs](https://docs.rs/eventbus-contract/0.3.0/eventbus_contract/).
+[docs.rs](https://docs.rs/eventbus-contract/0.3.1/eventbus_contract/).
 
 ## Workspace layout
 
@@ -28,10 +28,10 @@ constraints, and contributor documentation. Exact API signatures remain on
 
 - `memory` (default) — in-process backend for tests / dev.
 - `redis` — Redis Streams backend.
-- `redis-watermill` - Redis Streams backend plus Watermill canonical entry decoding.
+- `redis-watermill` - Redis Streams backend plus Watermill reading and opt-in writing.
 - `tracing` — `tracing` instrumentation on hot paths.
 
-The outbox and integration crates remain workspace-only in 0.3.0.
+The outbox and integration crates remain workspace-only in 0.3.1.
 
 ## Upgrading from 0.2
 
@@ -46,7 +46,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.3.0"
+eventbus-contract = "0.3.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -88,8 +88,28 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
 ```
+
+To write routing and schema metadata for Go consumers, configure the stream
+before publishing. Enabling the feature alone keeps the JSON writer.
+
+```rust
+use eventbus_contract::redis::{RedisBackend, WatermillMetadataCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    backend.set_watermill_read_stream("orders");
+    backend.set_stream_write_codec("orders", Arc::new(WatermillMetadataCodec));
+}
+```
+
+For example, a message with kind `order.created` and source `checkout` supplies
+`event_type=order.created` and `producer=checkout` when these keys and their
+aliases are absent. Equal aliases keep their original names. Conflicting
+values fail before XADD. Configure dead-letter streams separately.
+See the [Watermill guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/)
+for all six mappings and forwarding rules.
 
 ## Migrating from `eventbus-contract` 0.1
 

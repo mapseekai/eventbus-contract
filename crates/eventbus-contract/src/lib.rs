@@ -8,7 +8,7 @@
 //! - `redis`: production `RedisBackend` over Redis Streams /
 //!   consumer groups (requires the `redis` server).
 //! - `redis-watermill`: extends the Redis backend with Watermill canonical
-//!   Redis Stream entry decoding for streams that opt in.
+//!   Redis Stream decoding and opt-in metadata encoding.
 //! - `tracing`: enables `tracing` instrumentation on hot paths.
 //!
 //! In 0.3.x, `eventbus-outbox` and `eventbus-integration` are workspace-only
@@ -23,14 +23,30 @@
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.0", features = ["redis"] }
+//! eventbus-contract = { version = "0.3.1", features = ["redis"] }
 //! ```
 //!
 //! Enable Watermill Redis stream compatibility only when needed:
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
+//! eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
+//! ```
+//!
+//! The JSON writer stays active until you select a writer for the stream.
+//! To expose typed routing and schema fields to Go Watermill consumers:
+//!
+//! ```
+//! # #[cfg(feature = "redis-watermill")]
+//! # {
+//! use eventbus_contract::redis::{RedisBackend, WatermillMetadataCodec};
+//! use std::sync::Arc;
+//!
+//! fn configure(backend: &RedisBackend) {
+//!     backend.set_watermill_read_stream("orders");
+//!     backend.set_stream_write_codec("orders", Arc::new(WatermillMetadataCodec));
+//! }
+//! # }
 //! ```
 //!
 //! See [`MIGRATION-0.2.md`](https://github.com/zwishing/eventbus-contract/blob/main/MIGRATION-0.2.md)

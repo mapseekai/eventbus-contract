@@ -11,7 +11,7 @@ State lives behind a single `tokio::sync::Mutex`, so every backend operation is 
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.0", features = ["memory"] }   # default-on
+eventbus-contract = { version = "0.3.1", features = ["memory"] }   # default-on
 ```
 
 ```rust
@@ -22,8 +22,8 @@ use eventbus_contract::memory::MemoryStreamBackend;
 
 ```toml
 [dependencies]
-eventbus-core = "0.3.0"
-eventbus-memory = "0.3.0"     # default-on `test-utils` feature exposes MemoryStreamBackend
+eventbus-core = "0.3.1"
+eventbus-memory = "0.3.1"     # default-on `test-utils` feature exposes MemoryStreamBackend
 ```
 
 ```rust
