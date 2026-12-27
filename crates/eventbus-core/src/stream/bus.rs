@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use chrono::Utc;
+use futures_util::FutureExt;
 use rand::Rng;
 use tokio::{
     sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
@@ -467,15 +468,20 @@ impl<B: StreamBackend> StreamBus<B> {
         let mut first_delivery_error: Option<EventBusError> = None;
         let mut backoff = BackoffState::new(runtime.config.retry_backoff);
         let mut reclaim_backoff = BackoffState::new(Duration::from_millis(100));
+        let reclaim = runtime.config.guarantee() != Some(crate::DeliveryGuarantee::AtMostOnce);
         let mut next_reclaim = checked_deadline(self.options.reclaim_interval, "reclaim interval")?;
         let observer = self.options.error_observer.clone();
 
-        loop {
+        'consume: loop {
             if *close_rx.borrow() {
                 break;
             }
 
-            drain_completed_tasks(&mut tasks, observer.as_ref(), &mut first_delivery_error)?;
+            while let Some(result) = tasks.try_join_next() {
+                if !record_delivery(result, &mut first_delivery_error) {
+                    break 'consume;
+                }
+            }
 
             // Reserve capacity before either read or reclaim, including the ACK
             // round-trip. Reclaim must not take ownership of undispatchable work.
@@ -497,7 +503,6 @@ impl<B: StreamBackend> StreamBus<B> {
                     &mut tasks,
                     &mut close_rx,
                     &runtime.limiter,
-                    observer.as_ref(),
                     &mut first_delivery_error,
                 )
                 .await
@@ -508,7 +513,7 @@ impl<B: StreamBackend> StreamBus<B> {
             }
 
             let read_limit = permits.len();
-            if Instant::now() >= next_reclaim {
+            if reclaim && Instant::now() >= next_reclaim {
                 let result = tokio::select! {
                     _ = close_rx.changed() => break,
                     result = self.backend.reclaim_idle(
@@ -541,11 +546,15 @@ impl<B: StreamBackend> StreamBus<B> {
                     }
                 }
             }
-            let read_timeout = self.options.block_timeout.min(
-                next_reclaim
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
-            );
+            let read_timeout = if reclaim {
+                self.options.block_timeout.min(
+                    next_reclaim
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                )
+            } else {
+                self.options.block_timeout
+            };
             let read_future = self.backend.read_new(
                 runtime.config.topic.as_str(),
                 runtime.config.consumer_group.as_str(),
@@ -599,20 +608,7 @@ impl<B: StreamBackend> StreamBus<B> {
 
         // Graceful drain: wait for in-flight tasks to finish.
         while let Some(result) = tasks.join_next().await {
-            match result {
-                Ok(Ok(())) => {}
-                Ok(Err(err)) => {
-                    first_delivery_error.get_or_insert(err);
-                }
-                Err(err) => {
-                    if let Some(obs) = observer.as_ref() {
-                        obs.on_panic(ErrorScope::HandlerPanic, &err.to_string());
-                    }
-                    first_delivery_error.get_or_insert_with(|| {
-                        EventBusError::source("delivery task panicked", err)
-                    });
-                }
-            }
+            record_delivery(result, &mut first_delivery_error);
         }
 
         // Drop all senders so the flusher drains its remaining buffer and exits.
@@ -790,18 +786,33 @@ impl<B: StreamBackend> StreamBus<B> {
                 // they don't drive any bus-level retry decision (the message is
                 // already finalized for AutoOnReceive, and Manual leaves the
                 // ack decision entirely to the handler).
-                let _ = handler.handle(boxed).await;
+                let _ = run_handler(
+                    handler.as_ref(),
+                    boxed,
+                    self.options.error_observer.as_deref(),
+                )
+                .await?;
                 Ok(())
             }
             AckMode::Manual => {
                 let boxed: Box<dyn DeliveryHandle> = delivery;
-                let _ = handler.handle(boxed).await;
+                let _ = run_handler(
+                    handler.as_ref(),
+                    boxed,
+                    self.options.error_observer.as_deref(),
+                )
+                .await?;
                 Ok(())
             }
             AckMode::AutoOnHandlerSuccess => {
                 let (tracker, proxy) = AutoFinalizeTracker::new(delivery);
                 let proxy_boxed: Box<dyn DeliveryHandle> = Box::new(proxy);
-                let result = handler.handle(proxy_boxed).await;
+                let result = run_handler(
+                    handler.as_ref(),
+                    proxy_boxed,
+                    self.options.error_observer.as_deref(),
+                )
+                .await?;
                 // If the handler did not finalize via the proxy, do it for them.
                 if let Some(remaining) = tracker.take_remaining() {
                     match result {
@@ -977,27 +988,55 @@ fn report_publish_failure(observer: &dyn ErrorObserver, err: tokio::task::JoinEr
     }
 }
 
-/// Drain synchronously-ready completed tasks without an executor roundtrip.
-fn drain_completed_tasks(
-    tasks: &mut JoinSet<DeliveryTaskResult>,
-    observer: Option<&Arc<dyn ErrorObserver>>,
-    first_delivery_error: &mut Option<EventBusError>,
-) -> Result<(), EventBusError> {
-    while let Some(result) = tasks.try_join_next() {
-        match result {
-            Ok(Ok(())) => {}
-            Ok(Err(err)) => {
-                first_delivery_error.get_or_insert(err);
-            }
-            Err(err) => {
-                if let Some(obs) = observer {
-                    obs.on_panic(ErrorScope::HandlerPanic, &err.to_string());
-                }
-                return Err(EventBusError::source("delivery task panicked", err));
-            }
+// Only errors contained inside the delivery are recoverable. An unexpected
+// task exit stops intake, then the consumer drains outstanding work.
+fn record_delivery(
+    result: Result<DeliveryTaskResult, tokio::task::JoinError>,
+    first: &mut Option<EventBusError>,
+) -> bool {
+    match result {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            first.get_or_insert(error);
+            true
+        }
+        Err(error) => {
+            let context = if error.is_cancelled() {
+                "delivery task cancelled"
+            } else {
+                "delivery task failed"
+            };
+            first.get_or_insert_with(|| EventBusError::source(context, error));
+            false
         }
     }
-    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct HandlerPanic(String);
+
+// Catch both synchronous panics constructing the future and panics while polling it.
+// Keep bus finalization and observer callbacks outside the unwind boundary.
+async fn run_handler(
+    handler: &dyn Handler,
+    delivery: Box<dyn DeliveryHandle>,
+    observer: Option<&dyn ErrorObserver>,
+) -> Result<DeliveryTaskResult, EventBusError> {
+    std::panic::AssertUnwindSafe(async move { handler.handle(delivery).await })
+        .catch_unwind()
+        .await
+        .map_err(|payload| {
+            let message = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("non-string panic payload");
+            if let Some(obs) = observer {
+                obs.on_panic(ErrorScope::HandlerPanic, message);
+            }
+            EventBusError::source("handler panicked", HandlerPanic(message.to_owned()))
+        })
 }
 
 fn checked_deadline(duration: Duration, name: &str) -> Result<Instant, EventBusError> {
@@ -1059,7 +1098,6 @@ async fn wait_for_task_or_close(
     tasks: &mut JoinSet<DeliveryTaskResult>,
     close_rx: &mut watch::Receiver<bool>,
     limiter: &Semaphore,
-    observer: Option<&Arc<dyn ErrorObserver>>,
     first_delivery_error: &mut Option<EventBusError>,
 ) -> bool {
     tokio::select! {
@@ -1072,22 +1110,7 @@ async fn wait_for_task_or_close(
                 !*close_rx.borrow()
             }
         }
-        result = tasks.join_next(), if !tasks.is_empty() => match result {
-            Some(Ok(Ok(()))) | None => true,
-            Some(Ok(Err(err))) => {
-                first_delivery_error.get_or_insert(err);
-                true
-            }
-            Some(Err(err)) => {
-                if let Some(obs) = observer {
-                    obs.on_panic(ErrorScope::HandlerPanic, &err.to_string());
-                }
-                first_delivery_error.get_or_insert_with(|| {
-                    EventBusError::source("delivery task failed", err)
-                });
-                true
-            }
-        },
+        result = tasks.join_next(), if !tasks.is_empty() => result.is_none_or(|r| record_delivery(r,first_delivery_error)),
         // A transferred delivery can finish independently of the remaining tasks.
         permit = limiter.acquire() => permit.is_ok(),
     }
@@ -1104,18 +1127,32 @@ mod tests {
         let (_tx, mut close) = tokio::sync::watch::channel(false);
         let limiter = tokio::sync::Semaphore::new(1);
         let mut tasks = tokio::task::JoinSet::new();
-        let task = tasks.spawn(async { panic!("handler failed") });
+        let task = tasks.spawn(async { panic!("internal failure") });
         while !task.is_finished() {
             tokio::task::yield_now().await;
         }
         let mut first_error = None;
         assert!(
-            super::wait_for_task_or_close(&mut tasks, &mut close, &limiter, None, &mut first_error)
+            !super::wait_for_task_or_close(&mut tasks, &mut close, &limiter, &mut first_error)
                 .await
         );
         assert!(tasks.is_empty());
         assert!(first_error.is_some());
         assert_eq!(limiter.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn cancelled_delivery_stops_intake_without_becoming_a_handler_panic() {
+        let task = tokio::spawn(std::future::pending::<super::DeliveryTaskResult>());
+        task.abort();
+        let mut first = None;
+        assert!(!super::record_delivery(task.await, &mut first));
+        let err = first.unwrap();
+        assert!(std::error::Error::source(&err)
+            .unwrap()
+            .downcast_ref::<tokio::task::JoinError>()
+            .unwrap()
+            .is_cancelled());
     }
 
     #[tokio::test]

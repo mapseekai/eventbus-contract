@@ -103,3 +103,19 @@ implementation lands (planned for 0.3.0).
 ## License
 
 MIT
+
+## Subscription failure policy
+
+With panic unwinding enabled, a panic while constructing or polling the handler
+future triggers `ErrorScope::HandlerPanic` once. The subscription keeps consuming.
+No automatic success ACK or immediate retry follows the panic. An existing ACK
+stands, and pending entries remain subject to the group's reclaim policy.
+Await `close()` to receive the first recorded delivery error. An unexpected
+delivery task exit stops intake and drains outstanding work. Aborting panics
+terminate the process.
+
+For `AtMostOnce`, set `AutoOnReceive` and leave `max_retry` at zero. Use a
+dedicated consumer group and a distinct dead-letter topic. A failed pre-ACK
+skips the handler. Explicit retry is rejected and pending entries are never
+reclaimed by this subscription. Custom backends that ignore missing IDs should
+override `StreamBackend::ack_before_delivery` to verify the individual ACK.

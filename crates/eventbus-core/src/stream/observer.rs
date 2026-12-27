@@ -45,9 +45,8 @@ pub enum ErrorScope {
     /// Subscription was dropped without `close()` having been called. Fired
     /// at most once from the [`Drop`] impl on `StreamSubscription`.
     Drop,
-    /// A delivery task panicked. The panic message is delivered to
-    /// [`ErrorObserver::on_panic`]; this scope tags any associated
-    /// `on_error` invocation.
+    /// The handler panicked while creating or polling its future. The bus
+    /// reports the payload once and continues processing other entries.
     HandlerPanic,
     /// A batch publish task panicked or was cancelled.
     Publish,
@@ -62,7 +61,7 @@ pub enum ErrorScope {
 pub trait ErrorObserver: Send + Sync {
     fn on_error(&self, scope: ErrorScope, err: &EventBusError);
 
-    /// Called when a delivery, batch publish, or ACK task panics. The scope
+    /// Called when a handler, batch publish, or ACK task panics. The scope
     /// identifies the task. Override this no-op to record crash metrics.
     fn on_panic(&self, _scope: ErrorScope, _payload: &str) {}
 }

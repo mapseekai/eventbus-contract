@@ -193,6 +193,23 @@ impl StreamBackend for MemoryStreamBackend {
         Ok(())
     }
 
+    async fn ack_before_delivery(
+        &self,
+        stream: &str,
+        group: &str,
+        id: &str,
+    ) -> Result<(), EventBusError> {
+        self.state
+            .lock()
+            .await
+            .streams
+            .get_mut(stream)
+            .and_then(|s| s.groups.get_mut(group))
+            .and_then(|g| g.pending.remove(id))
+            .map(|_| ())
+            .ok_or_else(|| EventBusError::Internal("pre-ACK found no pending entry".into()))
+    }
+
     async fn ack_many(
         &self,
         stream: &str,

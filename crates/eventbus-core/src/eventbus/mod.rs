@@ -595,6 +595,8 @@ impl SubscriptionConfigBuilder {
         self.cfg.balance_mode = Some(b);
         self
     }
+    /// AtMostOnce requires AutoOnReceive, zero retries and a dedicated group
+    /// whose members all use the same guarantee. Pending entries are not reclaimed.
     pub fn guarantee(mut self, g: DeliveryGuarantee) -> Self {
         self.cfg.guarantee = Some(g);
         self
@@ -672,6 +674,20 @@ impl SubscriptionConfig {
     /// Call `apply_defaults` first, or use `normalize_and_validate`.
     pub fn validate(&self) -> Result<(), EventBusError> {
         self.max_attempts()?;
+        if self.guarantee == Some(DeliveryGuarantee::AtMostOnce)
+            && self.dead_letter_topic.as_ref() == Some(&self.topic)
+        {
+            return Err(EventBusError::Validation(
+                "AtMostOnce requires a dead-letter topic distinct from the source".into(),
+            ));
+        }
+        if self.guarantee == Some(DeliveryGuarantee::AtMostOnce)
+            && (self.ack_mode != AckMode::AutoOnReceive || self.max_retry != 0)
+        {
+            return Err(EventBusError::Validation(
+                "AtMostOnce requires AutoOnReceive and max_retry = 0".into(),
+            ));
+        }
 
         if self.ordering_mode.is_none() {
             return Err(EventBusError::Validation(

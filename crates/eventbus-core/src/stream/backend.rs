@@ -45,6 +45,19 @@ pub trait StreamBackend: Send + Sync + 'static {
         message: Message,
     ) -> impl Future<Output = Result<String, EventBusError>> + Send;
 
+    /// Republish a delivery for the same subscription. Backends with distinct
+    /// read and write formats can use the consumer context to keep retries
+    /// readable without changing ordinary publishers' encoding.
+    fn publish_retry(
+        &self,
+        stream: &str,
+        _group: &str,
+        _consumer: &str,
+        message: Message,
+    ) -> impl Future<Output = Result<String, EventBusError>> + Send {
+        self.publish(stream, message)
+    }
+
     fn reclaim_idle(
         &self,
         stream: &str,
@@ -69,6 +82,18 @@ pub trait StreamBackend: Send + Sync + 'static {
         group: &str,
         message_id: &str,
     ) -> impl Future<Output = Result<(), EventBusError>> + Send;
+
+    /// Finalize an AtMostOnce entry before invoking its handler. Backends
+    /// whose ordinary ACK silently accepts missing entries should override
+    /// this method to return an error unless this call removed the entry.
+    fn ack_before_delivery(
+        &self,
+        stream: &str,
+        group: &str,
+        message_id: &str,
+    ) -> impl Future<Output = Result<(), EventBusError>> + Send {
+        self.ack(stream, group, message_id)
+    }
 
     /// Batch-acknowledge multiple message IDs in a single round-trip.
     ///

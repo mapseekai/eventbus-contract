@@ -11,6 +11,16 @@ weight: 40
 | `AtLeastOnce` | 失败时可以再次投递，可能重复。 | handler 必须能安全处理重复。 |
 | `ExactlyOnce` | 合同层请求精确一次语义。 | 仍需端到端的应用设计来保护业务副作用。 |
 
+## 升级 AtMostOnce 订阅
+
+使用独立消费组，组内所有消费者采用相同保证。构建订阅时显式设置
+`AckMode::AutoOnReceive`，保持 `max_retry = 0`。如需死信主题，请使用与源主题不同的名称。
+冲突配置将在构建时返回校验错误。需要重试或故障恢复的业务应使用 `AtLeastOnce`。
+
+每条记录先单独确认，Redis 必须返回一条已确认记录才会调用 Handler。预确认失败会跳过 Handler，
+确认后进程崩溃可能丢失消息。主动调用 `retry()` 会返回校验错误。该订阅不会回收 pending 记录，
+切换消费组前请检查并单独处理遗留记录。此保证只针对组内单条流记录，生产者重复发布仍需业务去重。
+
 ## 被强制校验的前提
 
 当 `PublishOptions` 请求 `DeliveryGuarantee::ExactlyOnce` 时，必须同时请求

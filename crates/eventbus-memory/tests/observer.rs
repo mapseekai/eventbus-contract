@@ -163,3 +163,69 @@ async fn publish_batch_returns_per_message_results() {
     assert_eq!(outcome.ok_count(), 2);
     assert_eq!(outcome.err_count(), 1);
 }
+
+#[tokio::test]
+async fn handler_panics_are_reported_without_stopping_other_deliveries() {
+    struct PanicOrAck(tokio::sync::mpsc::UnboundedSender<()>);
+    impl Handler for PanicOrAck {
+        fn handle(
+            &self,
+            delivery: Box<dyn DeliveryHandle>,
+        ) -> BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async move {
+                assert_ne!(delivery.message().uid, "panic", "expected handler panic");
+                delivery.ack().await?;
+                self.0.send(()).unwrap();
+                Ok(())
+            })
+        }
+    }
+
+    for capacity in [1, 2] {
+        let backend = Arc::new(MemoryStreamBackend::default());
+        let observer = Arc::new(CapturingObserver::default());
+        let bus = StreamBus::new(
+            backend,
+            StreamBusOptions::new()
+                .with_block_timeout(Duration::from_millis(5))
+                .with_error_observer(observer.clone()),
+        )
+        .unwrap();
+        let config = SubscriptionConfig::builder(
+            Topic::new("panic-policy").unwrap(),
+            ConsumerGroup::new("group").unwrap(),
+        )
+        .max_in_flight(capacity)
+        .build()
+        .unwrap();
+        let (handled, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let sub = bus.subscribe(config, PanicOrAck(handled)).await.unwrap();
+        bus.publish(message("panic-policy", "panic"), PublishOptions::new())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), async {
+            while observer.panics.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            sub.is_running(),
+            "panic stopped the capacity-{capacity} subscription"
+        );
+        bus.publish(message("panic-policy", "healthy"), PublishOptions::new())
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let error = sub.close().await.unwrap_err();
+        assert!(std::error::Error::source(&error)
+            .unwrap()
+            .to_string()
+            .contains("expected handler panic"));
+        assert_eq!(observer.panics.lock().unwrap().len(), 1);
+    }
+}
