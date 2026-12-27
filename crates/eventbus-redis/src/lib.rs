@@ -15,6 +15,8 @@
 //!   metadata from typed message fields with the `watermill` feature.
 //! - `WatermillCorrelationCodec` - also maps Go Watermill correlation IDs
 //!   on read and write when registered explicitly.
+//! - `WatermillEventTimeCodec` - preserves explicitly declared event times
+//!   in addition to correlation IDs.
 //! - [`AutoDetectRedisStreamCodec`] - read-only codec that tries registered
 //!   stream codecs in order, useful for opt-in mixed-format streams.
 //!
@@ -34,5 +36,8 @@ pub use codec::{
     RedisStreamCodec,
 };
 #[cfg(feature = "watermill")]
-pub use codec::{WatermillCorrelationCodec, WatermillMetadataCodec, WatermillStreamCodec};
+pub use codec::{
+    WatermillCorrelationCodec, WatermillEventTimeCodec, WatermillMetadataCodec,
+    WatermillStreamCodec,
+};
 pub use redis::{stream_bus_from_client, stream_bus_from_connection, RedisBackend};

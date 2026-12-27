@@ -18,6 +18,10 @@ use eventbus_core::{Codec, EventBusError, Message};
 #[cfg(feature = "watermill")]
 use eventbus_core::{HEADER_CONTENT_TYPE, HEADER_EVENT_VERSION, HEADER_IDEMPOTENCY_KEY};
 
+#[cfg(feature = "watermill")]
+mod event_time;
+#[cfg(feature = "watermill")]
+pub use event_time::WatermillEventTimeCodec;
 pub use json::JsonCodec;
 
 pub type RedisStreamFields = HashMap<String, Vec<u8>>;
@@ -823,7 +827,8 @@ mod watermill_stream_codec_tests {
 
     use super::{
         DecodeContext, EncodeContext, RedisStreamCodec, RedisStreamFields,
-        WatermillCorrelationCodec, WatermillMetadataCodec, WatermillStreamCodec,
+        WatermillCorrelationCodec, WatermillEventTimeCodec, WatermillMetadataCodec,
+        WatermillStreamCodec,
     };
 
     fn sample_metadata() -> HashMap<String, String> {
@@ -883,6 +888,124 @@ mod watermill_stream_codec_tests {
             .into_iter()
             .collect();
         rmp_serde::from_slice(&fields["metadata"]).unwrap()
+    }
+
+    fn roundtrip_time(msg: &Message, redis_id: &str) -> Message {
+        let fields = WatermillEventTimeCodec
+            .encode_fields(EncodeContext { stream: "events" }, msg)
+            .unwrap()
+            .into_iter()
+            .collect();
+        WatermillEventTimeCodec
+            .decode_fields(
+                DecodeContext {
+                    stream: "events",
+                    redis_id,
+                },
+                &fields,
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn event_time_requires_declaration_and_never_promotes_entry_time() {
+        let mut msg = sample_message();
+        msg.occurred_at = "2024-01-01T00:00:00.123456789Z".parse().unwrap();
+        let first = roundtrip_time(&msg, "1700000000000-1");
+        let retry = roundtrip_time(&first, "1700000100000-0");
+        assert_eq!(first.occurred_at.timestamp_millis(), 1700000000000);
+        assert_eq!(retry.occurred_at.timestamp_millis(), 1700000100000);
+        assert!(WatermillEventTimeCodec::declared_time(&retry)
+            .unwrap()
+            .is_none());
+        assert!(WatermillEventTimeCodec.retry_metadata_matches(&first, &retry));
+        assert!(!encoded_headers(&WatermillEventTimeCodec, &msg)
+            .contains_key(WatermillEventTimeCodec::HEADER));
+        WatermillEventTimeCodec::declare(&mut msg).unwrap();
+        assert_eq!(
+            msg.headers[WatermillEventTimeCodec::HEADER],
+            "2024-01-01T00:00:00.123456789Z"
+        );
+        let decoded = roundtrip_time(&msg, "0-0");
+        assert_eq!(decoded.occurred_at, msg.occurred_at);
+        assert!(WatermillEventTimeCodec.retry_metadata_matches(&msg, &decoded));
+        assert!(!WatermillEventTimeCodec.retry_metadata_matches(&msg, &retry));
+        let fields = WatermillEventTimeCodec
+            .encode_fields(EncodeContext { stream: "events" }, &msg)
+            .unwrap()
+            .into_iter()
+            .collect();
+        for old in [
+            &WatermillStreamCodec as &dyn RedisStreamCodec,
+            &WatermillMetadataCodec,
+            &WatermillCorrelationCodec,
+        ] {
+            let legacy = old.decode_fields(decode_context(), &fields).unwrap();
+            assert_eq!(legacy.occurred_at.timestamp_millis(), 1710000000000);
+            assert_eq!(
+                legacy.headers[WatermillEventTimeCodec::HEADER],
+                msg.headers[WatermillEventTimeCodec::HEADER]
+            );
+            assert!(!WatermillEventTimeCodec.retry_metadata_matches(&msg, &legacy));
+        }
+    }
+
+    #[test]
+    fn event_time_compares_instants_without_overwriting_explicit_headers() {
+        let mut msg = sample_message();
+        for fraction in ["", ".001", ".000003", ".000000007"] {
+            let offset = format!("2024-04-01T08:00:00{fraction}+08:00");
+            msg.occurred_at = format!("2024-04-01T00:00:00{fraction}Z").parse().unwrap();
+            msg.headers
+                .insert(WatermillEventTimeCodec::HEADER.into(), offset.clone());
+            WatermillEventTimeCodec::declare(&mut msg).unwrap();
+            let decoded = roundtrip_time(&msg, "1-0");
+            assert_eq!(decoded.occurred_at, msg.occurred_at);
+            assert_eq!(decoded.headers[WatermillEventTimeCodec::HEADER], offset);
+        }
+        msg.occurred_at += chrono::Duration::nanoseconds(1);
+        assert!(WatermillEventTimeCodec::declare(&mut msg).is_err());
+        assert!(matches!(
+            WatermillEventTimeCodec.encode_fields(EncodeContext { stream: "events" }, &msg),
+            Err(EventBusError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn invalid_event_time_is_rejected_locally_but_forwarded_without_poisoning_delivery() {
+        for invalid in [
+            "",
+            "private-invalid",
+            "2024-02-30T12:00:00Z",
+            "2024-01-02T03:04:05z",
+            "2024-01-02T03:04:05−03:00",
+            "2024-01-01T01:02:03.1234567890Z",
+            "2024-01-01T01:02:03+25:00",
+            "2016-12-31T23:59:60Z",
+        ] {
+            let mut msg = sample_message();
+            msg.headers
+                .insert(WatermillEventTimeCodec::HEADER.into(), invalid.into());
+            assert!(WatermillEventTimeCodec::declare(&mut msg).is_err());
+            let ctx = EncodeContext { stream: "events" };
+            assert!(matches!(
+                WatermillEventTimeCodec.encode_fields(ctx, &msg),
+                Err(EventBusError::Validation(_))
+            ));
+            let fields = WatermillStreamCodec
+                .encode_fields(ctx, &msg)
+                .unwrap()
+                .into_iter()
+                .collect();
+            let received = WatermillEventTimeCodec
+                .decode_fields(decode_context(), &fields)
+                .unwrap();
+            assert!(WatermillEventTimeCodec::declared_time(&received).is_err());
+            assert_eq!(received.occurred_at.timestamp_millis(), 1710000000000);
+            let retried = roundtrip_time(&received, "0-0");
+            assert_eq!(retried.headers[WatermillEventTimeCodec::HEADER], invalid);
+            assert!(WatermillEventTimeCodec.retry_metadata_matches(&received, &retried));
+        }
     }
 
     #[test]

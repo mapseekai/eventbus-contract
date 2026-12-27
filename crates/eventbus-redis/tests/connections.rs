@@ -1035,6 +1035,72 @@ async fn strict_pre_ack_only_accepts_a_pending_id_once() {
         .unwrap();
 }
 
+#[cfg(feature = "watermill")]
+async fn run_go(stream: &str, mode: &str) {
+    // Keep the Redis connection driver running while Go builds the helper.
+    let mut go = std::process::Command::new("go");
+    go.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watermill-go"))
+        .env("GOWORK", "off")
+        .args(["run", "-mod=readonly", ".", stream])
+        .arg(mode);
+    let status = tokio::task::spawn_blocking(move || go.status())
+        .await
+        .expect("Go test worker panicked")
+        .expect("Go is required for the Watermill interoperability test");
+    assert!(status.success());
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
+async fn watermill_event_time_go_cqrs_roundtrip() {
+    use eventbus_redis::WatermillEventTimeCodec;
+
+    let backend = RedisBackend::from_client(client()).await.unwrap();
+    let stream = stream();
+    backend.set_stream_read_codec(&stream, Arc::new(WatermillEventTimeCodec));
+    backend.set_stream_write_codec(&stream, Arc::new(WatermillEventTimeCodec));
+    let mut order = message(&stream);
+    order.kind = "order.created".into();
+    order
+        .headers
+        .insert("name".into(), "main.OrderCreated".into());
+    order.correlation_uid = Some("request-7".into());
+    order.occurred_at = "2024-01-02T03:04:05.123456789Z".parse().unwrap();
+    WatermillEventTimeCodec::declare(&mut order).unwrap();
+    order.payload = bytes::Bytes::from_static(br#"{"order_id":"order-42"}"#);
+    let id = backend.publish(&stream, order).await.unwrap();
+    backend.create_group(&stream, "rust", &id).await.unwrap();
+    run_go(&stream, "cqrs").await;
+    let mut entries = backend
+        .read_new(&stream, "rust", "worker", 2, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = decoded(entries.pop().unwrap());
+    let receipt = &entry.message;
+    assert_eq!(receipt.kind, "order.receipted");
+    assert_eq!(receipt.headers["name"], "main.Receipt");
+    assert_eq!(
+        receipt.headers[WatermillEventTimeCodec::HEADER],
+        "2024-01-02T11:04:06.987654321+08:00"
+    );
+    assert_eq!(
+        receipt.occurred_at,
+        "2024-01-02T03:04:06.987654321Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap()
+    );
+    assert_eq!(receipt.payload.as_ref(), br#"{"order_id":"order-42"}"#);
+    backend.ack(&stream, "rust", &entry.id).await.unwrap();
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("DEL")
+        .arg(&stream)
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}
+
 // Go reads the raw Redis entry, checks the entire metadata map, and appends
 // an independently constructed Watermill message using aliases.
 #[cfg(feature = "watermill")]
@@ -1088,17 +1154,7 @@ async fn go_roundtrip(correlate: bool) {
     let id = backend.publish(&stream, original).await.unwrap();
     backend.create_group(&stream, "group", &id).await.unwrap();
 
-    // Keep the Redis connection driver running while Go builds the helper.
-    let mut go = std::process::Command::new("go");
-    go.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watermill-go"))
-        .env("GOWORK", "off")
-        .args(["run", "-mod=readonly", ".", &stream])
-        .arg(if correlate { "correlation" } else { "metadata" });
-    let status = tokio::task::spawn_blocking(move || go.status())
-        .await
-        .expect("Go test worker panicked")
-        .expect("Go is required for the Watermill interoperability test");
-    assert!(status.success());
+    run_go(&stream, if correlate { "correlation" } else { "metadata" }).await;
     let entries = backend
         .read_new(&stream, "group", "worker", 1, Duration::ZERO)
         .await
@@ -1143,20 +1199,38 @@ async fn go_roundtrip(correlate: bool) {
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL"]
 async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
-    batch_retry_and_dead_letter(false).await;
+    batch_retry_and_dead_letter(WireMode::Metadata).await;
 }
 
 #[cfg(feature = "watermill")]
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL"]
 async fn batch_retry_and_dead_letter_preserve_correlation_id() {
-    batch_retry_and_dead_letter(true).await;
+    batch_retry_and_dead_letter(WireMode::Correlation).await;
 }
 
 #[cfg(feature = "watermill")]
-async fn batch_retry_and_dead_letter(correlate: bool) {
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn batch_retry_and_dead_letter_preserve_event_time() {
+    batch_retry_and_dead_letter(WireMode::EventTime).await;
+}
+
+#[cfg(feature = "watermill")]
+enum WireMode {
+    Metadata,
+    Correlation,
+    EventTime,
+}
+
+#[cfg(feature = "watermill")]
+async fn batch_retry_and_dead_letter(mode: WireMode) {
     use eventbus_core::{PublishOptions, HEADER_DEAD_LETTER_REASON, HEADER_RETRY_ATTEMPT};
-    use eventbus_redis::{WatermillCorrelationCodec, WatermillMetadataCodec};
+    use eventbus_redis::{
+        WatermillCorrelationCodec, WatermillEventTimeCodec, WatermillMetadataCodec,
+    };
+    let correlate = !matches!(mode, WireMode::Metadata);
+    let timed = matches!(mode, WireMode::EventTime);
 
     struct Retry(tokio::sync::mpsc::UnboundedSender<()>);
     impl Handler for Retry {
@@ -1177,7 +1251,10 @@ async fn batch_retry_and_dead_letter(correlate: bool) {
     let topic = stream();
     let dlq = format!("{topic}.dlq");
     for name in [&topic, &dlq] {
-        if correlate {
+        if timed {
+            backend.set_stream_read_codec(name, Arc::new(WatermillEventTimeCodec));
+            backend.set_stream_write_codec(name, Arc::new(WatermillEventTimeCodec));
+        } else if correlate {
             backend.set_stream_read_codec(name, Arc::new(WatermillCorrelationCodec));
             backend.set_stream_write_codec(name, Arc::new(WatermillCorrelationCodec));
         } else {
@@ -1211,8 +1288,14 @@ async fn batch_retry_and_dead_letter(correlate: bool) {
     good.idempotency_key = Some("op-1".into());
     good.correlation_uid = Some("request-7".into());
     good.headers.insert("baggage".into(), "tenant=acme".into());
+    if timed {
+        good.occurred_at = "2020-01-02T03:04:05.123456789Z".parse().unwrap();
+        WatermillEventTimeCodec::declare(&mut good).unwrap();
+    }
     let mut bad = good.clone();
-    let conflict_key = if correlate {
+    let conflict_key = if timed {
+        WatermillEventTimeCodec::HEADER
+    } else if correlate {
         "correlation_id"
     } else {
         "partition_key"
@@ -1255,6 +1338,13 @@ async fn batch_retry_and_dead_letter(correlate: bool) {
             } else {
                 assert!(msg.correlation_uid.is_none());
                 assert!(!msg.headers.contains_key("correlation_id"));
+            }
+            if timed {
+                assert_eq!(msg.occurred_at, good.occurred_at);
+                assert_eq!(
+                    msg.headers[WatermillEventTimeCodec::HEADER],
+                    good.headers[WatermillEventTimeCodec::HEADER]
+                );
             }
             assert_eq!(msg.headers["baggage"], "tenant=acme");
             if i == 1 || name == &dlq {

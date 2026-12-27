@@ -149,6 +149,32 @@ header and the typed field. Check group and subscription overrides before
 switching writers. The standard `traceparent`, `tracestate` and `baggage`
 headers pass through unchanged. No `trace_uid` is inferred.
 
+## Explicit event time and Go CQRS (unreleased)
+
+With `watermill` enabled, register `WatermillEventTimeCodec` for both reading
+and writing on each participating stream, including the dead-letter stream.
+It keeps the correlation codec behavior and adds support for the project
+header `eventbus.occurred_at`. Set the business timestamp on a new message,
+then call `WatermillEventTimeCodec::declare(&mut msg)?` before publishing.
+The helper writes UTC RFC 3339 with up to nine fractional digits. Existing
+values with equivalent offsets are retained. A conflicting instant fails
+before XADD.
+
+A missing header keeps the Redis entry time fallback. Re-encoding alone
+never declares that fallback as business time. An invalid incoming header
+is retained for diagnosis and uses the same fallback. Inspect it using
+`WatermillEventTimeCodec::declared_time(&msg)` (absent, valid, or error).
+Local invalid declarations are rejected. To allow retries, the writer passes
+an invalid header through when the reserved UUID header matches the message
+UID. This marker is a forwarding convention, not authenticated provenance.
+Older readers retain the header but still derive the typed time from Redis.
+Check group and subscription overrides before switching writers.
+
+For Go CQRS, explicitly set `headers["name"]` to the name expected by the Go
+marshaler. Keep `kind` independent. Match the topic and payload schema too.
+See the [guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/)
+and [Go EventProcessor fixture](tests/watermill-go/cqrs.go) for a JSON round trip.
+
 ## Retry encoding
 
 Retries use the active subscription, group or stream reader. For distinct
