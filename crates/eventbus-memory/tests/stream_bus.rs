@@ -2002,3 +2002,55 @@ async fn malformed_entry_is_acked_dlqd_and_does_not_stall_batch() {
 
     sub.close().await.expect("close sub");
 }
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn supported_retry_budgets_preserve_the_full_attempt_count() {
+    struct CaptureAttempts(mpsc::UnboundedSender<u32>);
+    impl Handler for CaptureAttempts {
+        fn handle(
+            &self,
+            delivery: Box<dyn DeliveryHandle>,
+        ) -> eventbus_core::BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async move {
+                self.0.send(delivery.state().await?.max_attempt).unwrap();
+                delivery.ack().await
+            })
+        }
+    }
+
+    for (retries, expected) in [
+        (0, 1),
+        (16, 17),
+        (usize::try_from(u32::MAX).unwrap() - 1, u32::MAX),
+    ] {
+        let bus = StreamBus::new(
+            Arc::new(MemoryStreamBackend::default()),
+            StreamBusOptions::new(),
+        )
+        .unwrap();
+        let config = eventbus_core::SubscriptionConfig::builder(
+            eventbus_core::Topic::new("attempt-budget").unwrap(),
+            eventbus_core::ConsumerGroup::new("group").unwrap(),
+        )
+        .max_retry(retries)
+        .build()
+        .unwrap();
+        let (sender, mut receiver) = mpsc::unbounded_channel();
+        let sub = bus
+            .subscribe(config, CaptureAttempts(sender))
+            .await
+            .unwrap();
+        bus.publish(message("attempt-budget", "one"), PublishOptions::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            timeout(Duration::from_secs(1), receiver.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            expected
+        );
+        sub.close().await.unwrap();
+    }
+}

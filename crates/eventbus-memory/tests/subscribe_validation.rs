@@ -31,7 +31,7 @@ fn build_rejects_when_dependent_field_invalid() {
 
 #[cfg(feature = "test-utils")]
 #[tokio::test]
-async fn fan_out_subscribe_is_rejected() {
+async fn fan_out_and_overflowing_retry_deadlines_are_rejected() {
     use std::sync::Arc;
 
     use eventbus_core::stream::{StreamBus, StreamBusOptions};
@@ -50,6 +50,18 @@ async fn fan_out_subscribe_is_rejected() {
         }
     }
 
+    let invalid_time = SubscriptionConfig::builder(
+        Topic::new("evt.time").unwrap(),
+        ConsumerGroup::new("cg.time").unwrap(),
+    )
+    .max_retry(0)
+    .retry_backoff(std::time::Duration::MAX)
+    .build()
+    .unwrap();
+    assert!(matches!(
+        bus.subscribe_with(invalid_time, Noop).await,
+        Err(eventbus_core::EventBusError::Validation(_))
+    ));
     let cfg = SubscriptionConfig::builder(
         Topic::new("evt.fanout").unwrap(),
         ConsumerGroup::new("cg.fanout").unwrap(),

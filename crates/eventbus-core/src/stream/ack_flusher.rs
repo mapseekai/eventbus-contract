@@ -42,7 +42,7 @@ pub(super) fn spawn<B: StreamBackend>(
     let (tx, mut rx) = mpsc::channel::<AckRequest>(channel_cap);
 
     let handle = tokio::spawn(async move {
-        let mut buf: Vec<AckRequest> = Vec::with_capacity(batch_size);
+        let mut buf: Vec<AckRequest> = Vec::new();
 
         loop {
             let first = match rx.recv().await {

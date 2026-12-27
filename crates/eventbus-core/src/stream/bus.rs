@@ -228,6 +228,25 @@ impl StreamBusOptions {
             self.reclaim_interval = defaults.reclaim_interval;
         }
 
+        if self
+            .ack_batch_size
+            .checked_mul(4)
+            .is_none_or(|capacity| capacity.max(64) > Semaphore::MAX_PERMITS)
+        {
+            return Err(EventBusError::Validation(
+                "ack batch size exceeds the supported channel capacity".into(),
+            ));
+        }
+
+        for (name, duration) in [
+            ("block timeout", self.block_timeout),
+            ("claim idle timeout", self.claim_idle_timeout),
+            ("ack flush interval", self.ack_flush_interval),
+            ("reclaim interval", self.reclaim_interval),
+        ] {
+            checked_deadline(duration, name)?;
+        }
+
         Ok(self)
     }
 }
@@ -422,7 +441,7 @@ impl<B: StreamBackend> StreamBus<B> {
         let mut first_delivery_error: Option<EventBusError> = None;
         let mut backoff = BackoffState::new(runtime.config.retry_backoff);
         let mut reclaim_backoff = BackoffState::new(Duration::from_millis(100));
-        let mut next_reclaim = Instant::now() + self.options.reclaim_interval;
+        let mut next_reclaim = checked_deadline(self.options.reclaim_interval, "reclaim interval")?;
         let observer = self.options.error_observer.clone();
 
         loop {
@@ -474,7 +493,7 @@ impl<B: StreamBackend> StreamBus<B> {
                         read_limit.min(self.options.claim_scan_batch_size),
                     ) => result,
                 };
-                next_reclaim = Instant::now() + self.options.reclaim_interval;
+                next_reclaim = checked_deadline(self.options.reclaim_interval, "reclaim interval")?;
                 match result {
                     Ok(messages) => {
                         reclaim_backoff.reset();
@@ -488,7 +507,11 @@ impl<B: StreamBackend> StreamBus<B> {
                         if let Some(obs) = observer.as_ref() {
                             obs.on_error(ErrorScope::Reclaim, &err);
                         }
-                        next_reclaim += reclaim_backoff.next();
+                        next_reclaim = next_reclaim
+                            .checked_add(reclaim_backoff.next())
+                            .ok_or_else(|| {
+                                EventBusError::Validation("reclaim deadline overflow".into())
+                            })?;
                     }
                 }
             }
@@ -688,7 +711,7 @@ impl<B: StreamBackend> StreamBus<B> {
         // `max_retry` is the number of *retries*; the initial delivery
         // doesn't count, so the attempt budget is `max_retry + 1`. With
         // `max_retry = 0`, the first failure goes straight to DLQ.
-        let max_attempt = (config.max_retry as u32).saturating_add(1);
+        let max_attempt = config.max_attempts()?;
         let state = claimed.state.with_max_attempt(max_attempt);
         let max_payload_bytes = self.options.max_payload_bytes;
         let ack_mode = config.ack_mode;
@@ -814,6 +837,7 @@ impl<B: StreamBackend> StreamBus<B> {
             )));
         }
 
+        checked_deadline(cfg.retry_backoff, "retry backoff")?;
         if cfg.max_retry > 0 && cfg.retry_backoff >= self.options.claim_idle_timeout {
             return Err(EventBusError::Validation(
                 "retry backoff must be shorter than claim idle timeout".into(),
@@ -948,6 +972,12 @@ fn drain_completed_tasks(
     Ok(())
 }
 
+fn checked_deadline(duration: Duration, name: &str) -> Result<Instant, EventBusError> {
+    Instant::now().checked_add(duration).ok_or_else(|| {
+        EventBusError::Validation(format!("{name} exceeds the supported timer range"))
+    })
+}
+
 /// Exponential backoff with full jitter, capped at [`MAX_BACKOFF_CEILING`].
 struct BackoffState {
     base: Duration,
@@ -960,7 +990,8 @@ impl BackoffState {
             Duration::from_millis(100)
         } else {
             base
-        };
+        }
+        .min(MAX_BACKOFF_CEILING);
         Self {
             base,
             current: base,
@@ -1108,5 +1139,44 @@ mod tests {
         backoff.reset();
         let first = backoff.next();
         assert!(first <= MAX_BACKOFF_CEILING);
+    }
+
+    #[test]
+    fn unsupported_ack_channel_capacities_are_validation_errors() {
+        let max_batch = tokio::sync::Semaphore::MAX_PERMITS / 4;
+        assert!(StreamBusOptions::new()
+            .with_ack_batch_size(max_batch)
+            .normalize()
+            .is_ok());
+        for size in [max_batch + 1, usize::MAX] {
+            assert!(matches!(
+                StreamBusOptions::new()
+                    .with_ack_batch_size(size)
+                    .normalize(),
+                Err(crate::EventBusError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn unsupported_durations_are_validation_errors() {
+        for options in [
+            StreamBusOptions::new().with_block_timeout(Duration::MAX),
+            StreamBusOptions::new().with_claim_idle_timeout(Duration::MAX),
+            StreamBusOptions::new().with_ack_flush_interval(Duration::MAX),
+            StreamBusOptions::new().with_reclaim_interval(Duration::MAX),
+        ] {
+            assert!(matches!(
+                options.normalize(),
+                Err(crate::EventBusError::Validation(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn backoff_caps_large_bases_before_computing_jitter() {
+        let mut backoff = BackoffState::new(Duration::MAX);
+        assert_eq!(backoff.base, MAX_BACKOFF_CEILING);
+        assert!(backoff.next() <= MAX_BACKOFF_CEILING);
     }
 }
