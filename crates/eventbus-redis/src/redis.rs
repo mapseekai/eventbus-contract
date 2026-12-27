@@ -2,7 +2,7 @@
 //!
 //! Enable with the facade's `redis` cargo feature:
 //! ```toml
-//! eventbus-contract = { version = "0.3.2", features = ["redis"] }
+//! eventbus-contract = { version = "0.3.3", features = ["redis"] }
 //! ```
 //!
 //! Wire format is compatible with the Go `StreamBus` — messages are

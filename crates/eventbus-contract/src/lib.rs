@@ -23,14 +23,14 @@
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.2", features = ["redis"] }
+//! eventbus-contract = { version = "0.3.3", features = ["redis"] }
 //! ```
 //!
 //! Enable Watermill Redis stream compatibility only when needed:
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
+//! eventbus-contract = { version = "0.3.3", features = ["redis-watermill"] }
 //! ```
 //!
 //! The JSON writer stays active until you select a writer for the stream.
@@ -68,6 +68,35 @@
 //!
 //! fn attach_request(message: &mut Message, request_id: &str) {
 //!     message.correlation_uid = Some(request_id.to_owned());
+//! }
+//! # }
+//! ```
+//!
+//! To preserve an explicitly declared business time and address a Go CQRS
+//! handler, use the following configuration instead. Match the subscriber's
+//! topic, marshaler name and payload schema. Existing codecs remain unchanged.
+//!
+//! ```
+//! # #[cfg(feature = "redis-watermill")]
+//! # {
+//! use eventbus_contract::prelude::{EventBusError, Message};
+//! use eventbus_contract::redis::{RedisBackend, WatermillEventTimeCodec};
+//! use std::sync::Arc;
+//!
+//! fn configure(backend: &RedisBackend) {
+//!     for stream in ["orders", "orders.dlq"] {
+//!         let codec = Arc::new(WatermillEventTimeCodec);
+//!         backend.set_stream_read_codec(stream, codec.clone());
+//!         backend.set_stream_write_codec(stream, codec);
+//!     }
+//! }
+//!
+//! fn prepare_order(msg: &mut Message) -> Result<(), EventBusError> {
+//!     // The producer has set msg.occurred_at to the original business time.
+//!     msg.kind = "order.created".into();
+//!     msg.headers.insert("name".into(), "main.OrderCreated".into());
+//!     msg.payload = br#"{"order_id":"order-42"}"#.to_vec().into();
+//!     WatermillEventTimeCodec::declare(msg)
 //! }
 //! # }
 //! ```

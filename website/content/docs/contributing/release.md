@@ -5,7 +5,7 @@ weight: 40
 
 发布由 [`.github/workflows/publish.yml`](https://github.com/mapseekai/eventbus-contract/blob/main/.github/workflows/publish.yml)
 在 GitHub Release 发布后触发。工作流 checkout 对应 tag，并要求 release tag 与 workspace version 严格相等：
-例如版本 `0.3.2` 必须使用 `v0.3.2`。
+例如版本 `0.3.3` 必须使用 `v0.3.3`。
 
 ## 发布清单
 
