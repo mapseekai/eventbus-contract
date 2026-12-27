@@ -386,7 +386,16 @@ impl Handler for PanicHandler {
 
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL"]
-async fn consumer_error_exit_releases_state_before_close_is_called() {
+async fn observer_panic_releases_state_before_close_is_called() {
+    struct PanicObserver;
+    impl eventbus_core::ErrorObserver for PanicObserver {
+        fn on_error(&self, _scope: eventbus_core::ErrorScope, _error: &EventBusError) {}
+
+        fn on_panic(&self, _scope: eventbus_core::ErrorScope, _details: &str) {
+            panic!("intentional observer panic");
+        }
+    }
+
     let backend = Arc::new(RedisBackend::from_client(client()).await.unwrap());
     let stream = stream();
     let codec: Arc<dyn eventbus_redis::RedisStreamCodec> =
@@ -394,7 +403,9 @@ async fn consumer_error_exit_releases_state_before_close_is_called() {
     backend.set_subscription_read_codec(&stream, "group", "worker", Arc::clone(&codec));
     let bus = StreamBus::new(
         Arc::clone(&backend),
-        StreamBusOptions::new().with_block_timeout(Duration::from_millis(10)),
+        StreamBusOptions::new()
+            .with_block_timeout(Duration::from_millis(10))
+            .with_error_observer(Arc::new(PanicObserver)),
     )
     .unwrap();
     let config = SubscriptionConfig::builder(
@@ -421,7 +432,7 @@ async fn consumer_error_exit_releases_state_before_close_is_called() {
         .await
         .unwrap();
     released.expect("error exit must release resources without waiting for close");
-    assert!(result.is_err(), "close must still report the handler panic");
+    assert!(result.is_err(), "close must still report the panic");
 }
 
 async fn assert_reads_do_not_block_commands(backend: RedisBackend) {

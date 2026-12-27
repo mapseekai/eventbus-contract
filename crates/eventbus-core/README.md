@@ -103,3 +103,13 @@ implementation lands (planned for 0.3.0).
 ## License
 
 MIT
+
+## Subscription failure policy
+
+With panic unwinding enabled, a panic while constructing or polling the handler
+future triggers `ErrorScope::HandlerPanic` once. The subscription keeps consuming.
+No automatic success ACK or immediate retry follows the panic. An existing ACK
+stands, and pending entries remain subject to the group's reclaim policy.
+Await `close()` to receive the first recorded delivery error. An unexpected
+delivery task exit stops intake and drains outstanding work. Aborting panics
+terminate the process.
