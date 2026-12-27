@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add an opt-in `WatermillCorrelationCodec` for bidirectional mapping between `Message::correlation_uid` and Go Watermill's `correlation_id`. Existing codecs keep their behavior. Test correlation middleware and trace header passthrough in both directions with Redis.
+
 ## 0.3.1 - 2026-12-27
 
 - Add an opt-in Redis `WatermillMetadataCodec` to fill routing and schema metadata and reject conflicting aliases. Default JSON and existing Watermill encoding stay unchanged.

@@ -13,6 +13,8 @@
 //!   `payload`).
 //! - `WatermillMetadataCodec` - opt-in writer that fills missing Watermill
 //!   metadata from typed message fields with the `watermill` feature.
+//! - `WatermillCorrelationCodec` - also maps Go Watermill correlation IDs
+//!   on read and write when registered explicitly.
 //! - [`AutoDetectRedisStreamCodec`] - read-only codec that tries registered
 //!   stream codecs in order, useful for opt-in mixed-format streams.
 //!
@@ -32,5 +34,5 @@ pub use codec::{
     RedisStreamCodec,
 };
 #[cfg(feature = "watermill")]
-pub use codec::{WatermillMetadataCodec, WatermillStreamCodec};
+pub use codec::{WatermillCorrelationCodec, WatermillMetadataCodec, WatermillStreamCodec};
 pub use redis::{stream_bus_from_client, stream_bus_from_connection, RedisBackend};
