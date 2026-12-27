@@ -250,6 +250,20 @@ impl CodecRegistry {
             return encoded;
         }
 
+        // An entry-time reader must not appear to preserve an explicit epoch
+        // just because the compatibility probe itself uses the epoch.
+        let redis_id = "0-0";
+        #[cfg(feature = "watermill")]
+        let redis_id = if message.occurred_at == chrono::DateTime::UNIX_EPOCH
+            && message
+                .headers
+                .contains_key(crate::codec::WatermillEventTimeCodec::HEADER)
+        {
+            "1-0"
+        } else {
+            redis_id
+        };
+
         // Field names alone cannot distinguish e.g. two envelope serializers.
         // Probe the actual reader without changing its registration.
         let compatible = |writer: Option<&dyn RedisStreamCodec>, fields: &[(String, Vec<u8>)]| {
@@ -259,13 +273,7 @@ impl CodecRegistry {
             let map = fields.iter().cloned().collect();
             reader.can_decode(&map)
                 && reader
-                    .decode_fields(
-                        DecodeContext {
-                            stream,
-                            redis_id: "0-0",
-                        },
-                        &map,
-                    )
+                    .decode_fields(DecodeContext { stream, redis_id }, &map)
                     .is_ok_and(|decoded| {
                         decoded.uid == message.uid
                             && decoded.payload == message.payload
@@ -1818,6 +1826,27 @@ mod tests {
             .into_iter()
             .collect();
         assert!(EnvelopeStreamCodec::default().can_decode(&fields));
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn event_time_retry_checks_declarations_but_ignores_the_probe_id() {
+        use crate::codec::{WatermillCorrelationCodec, WatermillEventTimeCodec};
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        let mut msg = test_message();
+        registry.set_stream_read_codec("events", Arc::new(WatermillCorrelationCodec));
+        registry.set_stream_write_codec("events", Arc::new(WatermillEventTimeCodec));
+        let retry = |message: &Message| registry.retry_fields("events", "group", "worker", message);
+        assert!(retry(&msg).is_ok());
+        for time in [msg.occurred_at, chrono::DateTime::UNIX_EPOCH] {
+            msg.occurred_at = time;
+            msg.headers.remove(WatermillEventTimeCodec::HEADER);
+            WatermillEventTimeCodec::declare(&mut msg).unwrap();
+            registry.set_stream_read_codec("events", Arc::new(WatermillCorrelationCodec));
+            assert!(matches!(retry(&msg), Err(EventBusError::Validation(_))));
+            registry.set_stream_read_codec("events", Arc::new(WatermillEventTimeCodec));
+            assert!(retry(&msg).is_ok());
+        }
     }
 
     #[cfg(feature = "watermill")]

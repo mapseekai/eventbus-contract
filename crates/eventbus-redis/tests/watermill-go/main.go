@@ -26,6 +26,10 @@ func main() {
 	defer cancel()
 	opts, err := redis.ParseURL(os.Getenv("EVENTBUS_REDIS_URL"))
 	check(err)
+	if len(os.Args) == 3 && os.Args[2] == "cqrs" {
+		cqrsRoundtrip(ctx, opts, os.Args[1])
+		return
+	}
 	client := redis.NewClient(opts)
 	defer client.Close()
 	stream := os.Args[1]

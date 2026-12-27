@@ -98,6 +98,82 @@ Go 端可用 `middleware.SetCorrelationID` 设置，用 `middleware.MessageCorre
 
 `traceparent`、`tracestate`、`baggage` 沿用原有头透传，不从中推导 `trace_uid`。
 
+## 显式声明原始事件时间（尚未发布）
+
+本节使用新增的 `WatermillEventTimeCodec`，需要包含它的源码版本，0.3.2 仍使用 Redis
+记录时间。启用 `redis-watermill` 后，在业务流和死信流的读写两端注册新编码器。它沿用
+六字段和关联 ID 行为。下例同时演示如何给 Go CQRS 发送订单事件。
+
+```rust
+use eventbus_contract::prelude::{EventBusError, Message};
+use eventbus_contract::redis::{RedisBackend, WatermillEventTimeCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    for stream in ["orders", "orders.dlq"] {
+        let codec = Arc::new(WatermillEventTimeCodec);
+        backend.set_stream_read_codec(stream, codec.clone());
+        backend.set_stream_write_codec(stream, codec);
+    }
+}
+
+fn prepare_order(msg: &mut Message) -> Result<(), EventBusError> {
+    // The producer has set msg.occurred_at to the original business time.
+    msg.kind = "order.created".into();
+    msg.headers.insert("name".into(), "main.OrderCreated".into());
+    msg.payload = br#"{"order_id":"order-42"}"#.to_vec().into();
+    WatermillEventTimeCodec::declare(msg)
+}
+```
+
+先执行 `configure`，再为主题为 `orders` 的新消息设置真实业务发生时间，调用
+`prepare_order` 并发布。只有生产者明确知道原始时间时才调用 `declare`。不要对来源
+不明的旧消息或重试消息批量调用，否则可能把 Redis 入流时间声明为业务时间。
+
+`eventbus.occurred_at` 是本项目约定的字符串头。声明时使用 UTC RFC 3339，最多 9 位
+小数秒。使用大写 T、Z 或 ASCII 时区偏移，不支持闰秒。Go 端使用
+`occurredAt.UTC().Format(time.RFC3339Nano)` 写入，使用
+`time.Parse(time.RFC3339Nano, value)` 读取。应用间应事先约定时间来源。
+
+| 收到的时间头 | 读取与再次发布 |
+| --- | --- |
+| 合法时间 | 恢复到 `occurred_at`，相同时刻的不同偏移保留原文。写入时与字段冲突会在 XADD 前失败。 |
+| 缺失 | 沿用 Redis Entry ID 时间，ID 不可解析时使用解码时间，不自动补写头。重新 XADD 可能改变推导时间。 |
+| 非法 | 保留原头并回退到记录时间，可用 `WatermillEventTimeCodec::declared_time(&msg)` 区分非法、缺失和合法值。不会仅因此触发 Malformed 处理。 |
+
+新消息的非法时间声明会失败。转发时若保留头 `_watermill_message_uuid` 与 UID 相同，
+写入器允许原样传递非法头，避免阻断重试和死信。该标记不能证明来源可信。
+更改 UID 或清除标记后，发布前请先处理非法头。
+
+切换前核对消费组和订阅读取覆盖。旧编码器会保留头，但仍按 Redis ID 恢复时间。
+新编码器参与跨编码器重试时会核对已声明的时间，避免重试后丢失原始时刻。历史消息
+缺少原始时间时无法追溯。本功能不决定过期、排序或 ACK 策略。
+
+## 显式接入 Go CQRS
+
+仅设置 `name` 可使用 0.3.2 的 Watermill 编码器。Rust 的 `kind` 与 Go 的 `name`
+独立。请与 Go 应用共同确定主题、事件名和负载格式，避免把业务类型当作 Go 类型名。
+
+1. 让 Go 的 `GenerateSubscribeTopic` 订阅 `orders`。示例类型在 Go 的 `main` 包中，
+   默认 `cqrs.JSONMarshaler{}.Name(&OrderCreated{})` 返回 `main.OrderCreated`。
+   使用其他包或自定义 `GenerateName` 时，按实际结果设置 Rust 的 `name`。
+2. Rust 端显式提供 `name` 和 JSON 负载。上例的 `kind` 写入 `event_type=order.created`，
+   不参与 CQRS 名称推导。Go 的 `OrderCreated` 需能解析 `order_id`。
+3. 在 Go 端注册 `cqrs.NewEventHandler` 并启动 Router。通过
+   `cqrs.OriginalMessageFromCtx(ctx)` 读取原始 metadata。验收时核对业务 Handler
+   确实执行。名称不匹配时，`AckOnUnknownEvent=true` 可能导致消息被忽略并确认。
+4. 反向发送时用 Go Marshaler 生成 `name`，需要 Rust 业务类型时另设 `event_type`。
+   Rust 从 `headers["name"]` 读取 CQRS 名称。只有 `name` 时，`kind` 仍沿用默认值。
+
+[Go 示例](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/watermill-go/cqrs.go)
+使用真实 Redis 订阅、EventProcessor 和 JSON Handler，并向同一流发布回执。
+[配套 Rust 测试](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/connections.rs)
+使用独立测试流。安装 Go 1.25+ 后，可指定一次性 Redis 实例运行：
+
+```sh
+EVENTBUS_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p eventbus-redis --all-features --test connections watermill_event_time_go_cqrs_roundtrip -- --ignored
+```
+
 ## 自动识别只用于读取
 
 auto-detect 的职责是读取侧在默认 JSON envelope 和 Watermill canonical entry 之间选择解码器；
