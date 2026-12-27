@@ -867,6 +867,7 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
         "custom-fallback",
         "custom-stream",
         "watermill-stream",
+        "metadata-stream",
     ] {
         let client = client();
         let backend = if writer_mode == "custom-fallback" {
@@ -888,6 +889,9 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
             );
         } else if writer_mode == "watermill-stream" {
             backend.set_stream_write_codec(&stream, Arc::new(WatermillStreamCodec));
+        } else if writer_mode == "metadata-stream" {
+            backend
+                .set_stream_write_codec(&stream, Arc::new(eventbus_redis::WatermillMetadataCodec));
         }
         let bus = StreamBus::new(
             Arc::clone(&backend),
@@ -918,7 +922,14 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
             )
             .await
             .unwrap();
-        let original = message(&stream);
+        let mut original = message(&stream);
+        original.kind = "invoice.issued".into();
+        original
+            .headers
+            .insert("name".into(), "events.InvoiceV2".into());
+        original
+            .headers
+            .insert("event_type".into(), "invoice.issued".into());
         let mut conn = client.get_multiplexed_async_connection().await.unwrap();
         let mut add = redis::cmd("XADD");
         add.arg(&stream).arg("*");
@@ -961,6 +972,16 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
             .ids
             .iter()
             .all(|entry| entry.map.contains_key("_watermill_message_uuid")));
+        // Inspect the wire directly, including retries selected by the fallback writer.
+        for entry in &entries.ids {
+            let redis::Value::BulkString(bytes) = &entry.map["metadata"] else {
+                panic!("missing Watermill metadata for {writer_mode}");
+            };
+            let headers: std::collections::HashMap<String, String> =
+                rmp_serde::from_slice(bytes).unwrap();
+            assert_eq!(headers["name"], "events.InvoiceV2", "{writer_mode}");
+            assert_eq!(headers["event_type"], "invoice.issued", "{writer_mode}");
+        }
         let pending: redis::Value = redis::cmd("XPENDING")
             .arg(&stream)
             .arg("group")
@@ -982,7 +1003,7 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
             .query_async(&mut conn)
             .await
             .unwrap();
-        if writer_mode == "watermill-stream" {
+        if matches!(writer_mode, "watermill-stream" | "metadata-stream") {
             assert!(entry.ids[0].map.contains_key("_watermill_message_uuid"));
         } else {
             let expected = if writer_mode.starts_with("custom") {
@@ -1054,6 +1075,18 @@ async fn run_go(stream: &str, mode: &str) {
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
 async fn watermill_event_time_go_cqrs_roundtrip() {
+    cqrs_roundtrip("cqrs", "main.OrderCreated", "main.Receipt").await;
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
+async fn watermill_custom_go_cqrs_roundtrip() {
+    cqrs_roundtrip("cqrs-custom", "sales.created.v2", "sales.receipt.v2").await;
+}
+
+#[cfg(feature = "watermill")]
+async fn cqrs_roundtrip(mode: &str, order_name: &str, receipt_name: &str) {
     use eventbus_redis::WatermillEventTimeCodec;
 
     let backend = RedisBackend::from_client(client()).await.unwrap();
@@ -1062,16 +1095,14 @@ async fn watermill_event_time_go_cqrs_roundtrip() {
     backend.set_stream_write_codec(&stream, Arc::new(WatermillEventTimeCodec));
     let mut order = message(&stream);
     order.kind = "order.created".into();
-    order
-        .headers
-        .insert("name".into(), "main.OrderCreated".into());
+    order.headers.insert("name".into(), order_name.into());
     order.correlation_uid = Some("request-7".into());
     order.occurred_at = "2024-01-02T03:04:05.123456789Z".parse().unwrap();
     WatermillEventTimeCodec::declare(&mut order).unwrap();
     order.payload = bytes::Bytes::from_static(br#"{"order_id":"order-42"}"#);
     let id = backend.publish(&stream, order).await.unwrap();
     backend.create_group(&stream, "rust", &id).await.unwrap();
-    run_go(&stream, "cqrs").await;
+    run_go(&stream, mode).await;
     let mut entries = backend
         .read_new(&stream, "rust", "worker", 2, Duration::ZERO)
         .await
@@ -1080,7 +1111,7 @@ async fn watermill_event_time_go_cqrs_roundtrip() {
     let entry = decoded(entries.pop().unwrap());
     let receipt = &entry.message;
     assert_eq!(receipt.kind, "order.receipted");
-    assert_eq!(receipt.headers["name"], "main.Receipt");
+    assert_eq!(receipt.headers["name"], receipt_name);
     assert_eq!(
         receipt.headers[WatermillEventTimeCodec::HEADER],
         "2024-01-02T11:04:06.987654321+08:00"
@@ -1232,21 +1263,6 @@ async fn batch_retry_and_dead_letter(mode: WireMode) {
     let correlate = !matches!(mode, WireMode::Metadata);
     let timed = matches!(mode, WireMode::EventTime);
 
-    struct Retry(tokio::sync::mpsc::UnboundedSender<()>);
-    impl Handler for Retry {
-        fn handle(
-            &self,
-            delivery: Box<dyn DeliveryHandle>,
-        ) -> BoxFuture<'_, Result<(), EventBusError>> {
-            Box::pin(async move {
-                delivery
-                    .retry(Box::new(std::io::Error::other("retry-me")))
-                    .await?;
-                self.0.send(()).unwrap();
-                Ok(())
-            })
-        }
-    }
     let backend = Arc::new(RedisBackend::from_client(client()).await.unwrap());
     let topic = stream();
     let dlq = format!("{topic}.dlq");
@@ -1268,19 +1284,11 @@ async fn batch_retry_and_dead_letter(mode: WireMode) {
         StreamBusOptions::new().with_block_timeout(Duration::from_millis(10)),
     )
     .unwrap();
-    let cfg = SubscriptionConfig::builder(
-        Topic::new(&topic).unwrap(),
-        ConsumerGroup::new("processing").unwrap(),
-    )
-    .max_retry(1)
-    .retry_backoff(Duration::from_millis(1))
-    .dead_letter_topic(Topic::new(&dlq).unwrap())
-    .build()
-    .unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let sub = bus.subscribe(cfg, Retry(tx)).await.unwrap();
+    let (sub, mut rx) = retry_subscription(&bus, &topic, &dlq).await;
     let mut good = message(&topic);
     good.kind = "Invoice".into();
+    good.headers
+        .insert("name".into(), "billing.InvoiceV1".into());
     good.key = "account".into();
     good.source = "ledger".into();
     good.content_type = Some("application/json".into());
@@ -1327,6 +1335,8 @@ async fn batch_retry_and_dead_letter(mode: WireMode) {
             let entry = decoded(entry);
             let msg = &entry.message;
             assert_eq!(msg.kind, good.kind);
+            assert_eq!(msg.headers["name"], "billing.InvoiceV1");
+            assert_eq!(msg.headers["event_type"], "Invoice");
             assert_eq!(msg.key, good.key);
             assert_eq!(msg.source, good.source);
             assert_eq!(msg.content_type, good.content_type);
@@ -1356,6 +1366,83 @@ async fn batch_retry_and_dead_letter(mode: WireMode) {
             backend.ack(name, "audit", &entry.id).await.unwrap();
         }
     }
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("DEL")
+        .arg(&topic)
+        .arg(&dlq)
+        .arg(metadata_key(&topic, "processing"))
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "watermill")]
+async fn retry_subscription(
+    bus: &StreamBus<RedisBackend>,
+    topic: &str,
+    dlq: &str,
+) -> (
+    eventbus_core::stream::StreamSubscription,
+    tokio::sync::mpsc::UnboundedReceiver<()>,
+) {
+    struct Retry(tokio::sync::mpsc::UnboundedSender<()>);
+    impl Handler for Retry {
+        fn handle(
+            &self,
+            delivery: Box<dyn DeliveryHandle>,
+        ) -> BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async move {
+                delivery
+                    .retry(Box::new(std::io::Error::other("retry-me")))
+                    .await?;
+                self.0.send(()).unwrap();
+                Ok(())
+            })
+        }
+    }
+    let cfg = SubscriptionConfig::builder(
+        Topic::new(topic).unwrap(),
+        ConsumerGroup::new("processing").unwrap(),
+    )
+    .max_retry(1)
+    .retry_backoff(Duration::from_millis(1))
+    .dead_letter_topic(Topic::new(dlq).unwrap())
+    .build()
+    .unwrap();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let sub = bus.subscribe(cfg, Retry(tx)).await.unwrap();
+    (sub, rx)
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
+async fn watermill_go_time_headers_survive_retry_and_dead_letter() {
+    use eventbus_redis::WatermillEventTimeCodec;
+
+    let backend = Arc::new(RedisBackend::from_client(client()).await.unwrap());
+    let topic = stream();
+    let dlq = format!("{topic}.dlq");
+    for name in [&topic, &dlq] {
+        backend.set_stream_read_codec(name, Arc::new(WatermillEventTimeCodec));
+        backend.set_stream_write_codec(name, Arc::new(WatermillEventTimeCodec));
+    }
+    let bus = StreamBus::new(
+        backend,
+        StreamBusOptions::new().with_block_timeout(Duration::from_millis(10)),
+    )
+    .unwrap();
+    let (sub, mut rx) = retry_subscription(&bus, &topic, &dlq).await;
+    run_go(&topic, "publish-times").await;
+    // Each of three messages reaches the handler twice before dead lettering.
+    for _ in 0..6 {
+        timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    sub.close().await.unwrap();
+    run_go(&topic, "verify-times").await;
     let mut conn = client().get_multiplexed_async_connection().await.unwrap();
     redis::cmd("DEL")
         .arg(&topic)
