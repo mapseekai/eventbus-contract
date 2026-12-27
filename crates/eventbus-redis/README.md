@@ -87,6 +87,10 @@ only. Read-only codecs cannot supply that fallback. Ordinary publishing and
 codec registrations are unchanged. Use compatible readers across groups that
 share a stream. A failed retry cannot undo an AutoOnReceive ACK.
 
+AtMostOnce pre-ACK requires exactly one XACK result. Ordinary batched ACKs
+remain idempotent. Monitor pending entries left by crashes before pre-ACK
+and decide how to retire them before reusing a consumer group.
+
 ## Field sizes and timeouts
 
 Publish and retry check the encoded field values before `XADD`. Each value and

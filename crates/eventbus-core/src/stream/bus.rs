@@ -468,6 +468,7 @@ impl<B: StreamBackend> StreamBus<B> {
         let mut first_delivery_error: Option<EventBusError> = None;
         let mut backoff = BackoffState::new(runtime.config.retry_backoff);
         let mut reclaim_backoff = BackoffState::new(Duration::from_millis(100));
+        let reclaim = runtime.config.guarantee() != Some(crate::DeliveryGuarantee::AtMostOnce);
         let mut next_reclaim = checked_deadline(self.options.reclaim_interval, "reclaim interval")?;
         let observer = self.options.error_observer.clone();
 
@@ -512,7 +513,7 @@ impl<B: StreamBackend> StreamBus<B> {
             }
 
             let read_limit = permits.len();
-            if Instant::now() >= next_reclaim {
+            if reclaim && Instant::now() >= next_reclaim {
                 let result = tokio::select! {
                     _ = close_rx.changed() => break,
                     result = self.backend.reclaim_idle(
@@ -545,11 +546,15 @@ impl<B: StreamBackend> StreamBus<B> {
                     }
                 }
             }
-            let read_timeout = self.options.block_timeout.min(
-                next_reclaim
-                    .saturating_duration_since(Instant::now())
-                    .max(Duration::from_millis(1)),
-            );
+            let read_timeout = if reclaim {
+                self.options.block_timeout.min(
+                    next_reclaim
+                        .saturating_duration_since(Instant::now())
+                        .max(Duration::from_millis(1)),
+                )
+            } else {
+                self.options.block_timeout
+            };
             let read_future = self.backend.read_new(
                 runtime.config.topic.as_str(),
                 runtime.config.consumer_group.as_str(),

@@ -88,10 +88,20 @@ impl<B: StreamBackend> StreamDelivery<B> {
     }
 
     /// AutoOnReceive seam: ack the message *before* delivering to the handler.
-    /// Internally just runs `mark_acked` without touching `Self`'s ownership.
+    /// AtMostOnce needs an individual result rather than batch success.
     /// If the handler later calls `ack()` on its `Box<Self>`, the redundant
     /// XACK is treated as idempotent at the backend layer.
     pub(super) async fn pre_ack(&self) -> Result<(), EventBusError> {
+        if self.config.guarantee() == Some(crate::DeliveryGuarantee::AtMostOnce) {
+            return self
+                .backend
+                .ack_before_delivery(
+                    self.config.topic().as_str(),
+                    self.config.consumer_group().as_str(),
+                    &self.message_id,
+                )
+                .await;
+        }
         self.mark_acked().await
     }
 }
@@ -129,6 +139,11 @@ impl<B: StreamBackend> DeliveryControl for StreamDelivery<B> {
         reason: BoxedError,
     ) -> crate::BoxFuture<'static, Result<(), EventBusError>> {
         Box::pin(async move {
+            if self.config.guarantee() == Some(crate::DeliveryGuarantee::AtMostOnce) {
+                return Err(EventBusError::Validation(
+                    "AtMostOnce does not allow retry".into(),
+                ));
+            }
             let retry_exhausted = self.state.attempt >= self.state.max_attempt;
             let reason_str = reason.to_string();
 

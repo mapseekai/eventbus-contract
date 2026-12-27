@@ -83,6 +83,18 @@ pub trait StreamBackend: Send + Sync + 'static {
         message_id: &str,
     ) -> impl Future<Output = Result<(), EventBusError>> + Send;
 
+    /// Finalize an AtMostOnce entry before invoking its handler. Backends
+    /// whose ordinary ACK silently accepts missing entries should override
+    /// this method to return an error unless this call removed the entry.
+    fn ack_before_delivery(
+        &self,
+        stream: &str,
+        group: &str,
+        message_id: &str,
+    ) -> impl Future<Output = Result<(), EventBusError>> + Send {
+        self.ack(stream, group, message_id)
+    }
+
     /// Batch-acknowledge multiple message IDs in a single round-trip.
     ///
     /// Redis Streams `XACK` accepts N IDs in one command, turning what would

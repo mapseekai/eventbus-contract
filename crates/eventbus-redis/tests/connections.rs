@@ -1004,3 +1004,33 @@ async fn regression_watermill_retry_preserves_independent_publish_writers() {
             .unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn strict_pre_ack_only_accepts_a_pending_id_once() {
+    let backend = RedisBackend::from_client(client()).await.unwrap();
+    let stream = stream();
+    backend.create_group(&stream, "group", "0").await.unwrap();
+    let id = backend.publish(&stream, message(&stream)).await.unwrap();
+    let entries = backend
+        .read_new(&stream, "group", "worker", 1, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    backend
+        .ack_before_delivery(&stream, "group", &id)
+        .await
+        .unwrap();
+    assert!(backend
+        .ack_before_delivery(&stream, "group", &id)
+        .await
+        .is_err());
+    backend.ack(&stream, "group", &id).await.unwrap();
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("DEL")
+        .arg(&stream)
+        .arg(metadata_key(&stream, "group"))
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}

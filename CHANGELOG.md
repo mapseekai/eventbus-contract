@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Isolate unwinding handler panics, notify the observer once per panic and report the first delivery failure on close.
+- Encode Redis retries for the active reader. Reject incompatible explicit stream writers before publishing.
+- **Migration required for AtMostOnce.** Use AutoOnReceive, zero retries and a separate dead-letter topic if configured. Use a dedicated consumer group. The bus no longer reclaims pending entries for this guarantee.
+
 ## 0.2.5 - 2026-12-27
 
 - Validate retry budgets, ACK batch capacity and timer ranges before starting work.

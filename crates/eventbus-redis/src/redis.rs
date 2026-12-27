@@ -337,6 +337,23 @@ pub struct RedisBackend {
 }
 
 impl RedisBackend {
+    async fn ack_count(
+        &self,
+        stream: &str,
+        group: &str,
+        message_ids: &[String],
+    ) -> Result<i64, EventBusError> {
+        let mut conn = self.conn.clone();
+        redis::Script::new(ACK_SCRIPT)
+            .key(stream)
+            .key(delivery_metadata_key(stream, group))
+            .arg(group)
+            .arg(message_ids)
+            .invoke_async(&mut conn)
+            .await
+            .map_err(|e| EventBusError::source(format!("xack batch on {stream}"), e))
+    }
+
     async fn publish_fields(
         &self,
         stream: &str,
@@ -781,6 +798,20 @@ impl StreamBackend for RedisBackend {
         self.ack_many(stream, group, &[message_id.to_owned()]).await
     }
 
+    async fn ack_before_delivery(
+        &self,
+        stream: &str,
+        group: &str,
+        id: &str,
+    ) -> Result<(), EventBusError> {
+        match self.ack_count(stream, group, &[id.to_owned()]).await? {
+            1 => Ok(()),
+            _ => Err(EventBusError::Internal(
+                "pre-ACK found no pending entry".into(),
+            )),
+        }
+    }
+
     /// Acknowledge a batch and remove receipt metadata atomically in one
     /// server round-trip. Large batches are chunked inside the script to
     /// stay within Lua's argument-stack limit.
@@ -794,15 +825,7 @@ impl StreamBackend for RedisBackend {
             return Ok(());
         }
 
-        let mut conn = self.conn.clone();
-        let _: i64 = redis::Script::new(ACK_SCRIPT)
-            .key(stream)
-            .key(delivery_metadata_key(stream, group))
-            .arg(group)
-            .arg(message_ids)
-            .invoke_async(&mut conn)
-            .await
-            .map_err(|e| EventBusError::source(format!("xack batch on {stream}"), e))?;
+        self.ack_count(stream, group, message_ids).await?;
         Ok(())
     }
 
