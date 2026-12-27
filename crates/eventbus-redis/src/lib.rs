@@ -11,6 +11,8 @@
 //! - `WatermillStreamCodec` - optional `watermill` feature codec for Go
 //!   Watermill canonical entries (`_watermill_message_uuid`, `metadata`,
 //!   `payload`).
+//! - `WatermillMetadataCodec` - opt-in writer that fills missing Watermill
+//!   metadata from typed message fields with the `watermill` feature.
 //! - [`AutoDetectRedisStreamCodec`] - read-only codec that tries registered
 //!   stream codecs in order, useful for opt-in mixed-format streams.
 //!
@@ -25,10 +27,10 @@
 pub mod codec;
 pub mod redis;
 
-#[cfg(feature = "watermill")]
-pub use codec::WatermillStreamCodec;
 pub use codec::{
     AutoDetectRedisStreamCodec, DecodeContext, EncodeContext, EnvelopeStreamCodec, JsonCodec,
     RedisStreamCodec,
 };
+#[cfg(feature = "watermill")]
+pub use codec::{WatermillMetadataCodec, WatermillStreamCodec};
 pub use redis::{stream_bus_from_client, stream_bus_from_connection, RedisBackend};

@@ -57,6 +57,12 @@ pub trait RedisStreamCodec: Send + Sync {
     ) -> Result<Message, EventBusError>;
 
     fn can_decode(&self, fields: &RedisStreamFields) -> bool;
+
+    /// Additional invariants when probing retry data across different codecs.
+    /// The registry already checks identity, payload and retry headers.
+    fn retry_metadata_matches(&self, _original: &Message, _decoded: &Message) -> bool {
+        true
+    }
 }
 
 /// Redis stream wrapper that stores the output of any core byte-level
@@ -241,17 +247,7 @@ impl RedisStreamCodec for WatermillStreamCodec {
         _ctx: EncodeContext<'_>,
         msg: &Message,
     ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
-        let metadata = rmp_serde::to_vec_named(&watermill_metadata(msg))
-            .map_err(|err| EventBusError::source("watermill metadata encode", err))?;
-
-        Ok(vec![
-            (
-                WATERMILL_UUID_FIELD.to_string(),
-                msg.uid.as_bytes().to_vec(),
-            ),
-            ("metadata".to_string(), metadata),
-            ("payload".to_string(), msg.payload.to_vec()),
-        ])
+        encode_watermill(msg, &watermill_metadata(msg))
     }
 
     fn decode_fields(
@@ -270,13 +266,12 @@ impl RedisStreamCodec for WatermillStreamCodec {
             .or_insert_with(|| uid.clone())
             .clone();
 
-        let kind = first_header(&headers, &["event_type", "type", "kind"])
-            .unwrap_or_else(|| "watermill.message".to_string());
-        let source = first_header(&headers, &["producer", "source"])
-            .unwrap_or_else(|| "watermill".to_string());
-        let content_type = first_header(&headers, &["content-type", "content_type"]);
-        let event_version = first_header(&headers, &["event-version", "event_version"]);
-        let key = first_header(&headers, &["key", "partition_key"]).unwrap_or_default();
+        let kind = first_header(&headers, KIND_KEYS).unwrap_or_else(|| DEFAULT_KIND.to_string());
+        let source =
+            first_header(&headers, SOURCE_KEYS).unwrap_or_else(|| DEFAULT_SOURCE.to_string());
+        let content_type = first_header(&headers, CONTENT_KEYS);
+        let event_version = first_header(&headers, VERSION_KEYS);
+        let key = first_header(&headers, KEY_KEYS).unwrap_or_default();
 
         Ok(Message {
             uid: uid.clone(),
@@ -299,6 +294,142 @@ impl RedisStreamCodec for WatermillStreamCodec {
     fn can_decode(&self, fields: &RedisStreamFields) -> bool {
         fields.contains_key(WATERMILL_UUID_FIELD) && fields.contains_key("payload")
     }
+}
+
+#[cfg(feature = "watermill")]
+fn encode_watermill(
+    msg: &Message,
+    metadata: &HashMap<String, String>,
+) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
+    let metadata = rmp_serde::to_vec_named(metadata)
+        .map_err(|err| EventBusError::source("watermill metadata encode", err))?;
+
+    Ok(vec![
+        (
+            WATERMILL_UUID_FIELD.to_string(),
+            msg.uid.as_bytes().to_vec(),
+        ),
+        ("metadata".to_string(), metadata),
+        ("payload".to_string(), msg.payload.to_vec()),
+    ])
+}
+
+/// Opt-in Watermill writer for routing and schema metadata.
+///
+/// Uses the same wire format and decoding rules as [`WatermillStreamCodec`].
+/// Missing metadata is filled from nonempty typed fields. Conflicting aliases
+/// or a disagreement with a nonempty typed field fail before publication.
+/// A matching UUID header identifies forwarded entries. In that case, implicit
+/// defaults for kind and source stay absent unless supplied as headers.
+///
+/// ```
+/// use eventbus_redis::{RedisBackend, WatermillMetadataCodec};
+/// use std::sync::Arc;
+///
+/// fn configure(backend: &RedisBackend) {
+///     backend.set_watermill_read_stream("events");
+///     backend.set_stream_write_codec("events", Arc::new(WatermillMetadataCodec));
+/// }
+/// ```
+#[cfg(feature = "watermill")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WatermillMetadataCodec;
+
+#[cfg(feature = "watermill")]
+impl RedisStreamCodec for WatermillMetadataCodec {
+    fn name(&self) -> &str {
+        "watermill-metadata"
+    }
+
+    fn encode_fields(
+        &self,
+        _ctx: EncodeContext<'_>,
+        msg: &Message,
+    ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
+        let mut metadata = msg.headers.clone();
+        // The decoder adds this reserved marker even when no routing metadata
+        // was supplied. Do not turn its inferred defaults into producer claims.
+        let forwarded = metadata.remove(WATERMILL_UUID_FIELD).as_ref() == Some(&msg.uid);
+        for (names, typed) in metadata_fields(msg) {
+            let mut existing = names.iter().filter_map(|name| metadata.get(*name));
+            if let Some(first) = existing.next() {
+                if existing.any(|value| value != first) || typed.is_some_and(|v| v != first) {
+                    return Err(EventBusError::Validation(format!(
+                        "conflicting Watermill metadata for {}",
+                        names[0]
+                    )));
+                }
+            } else if let Some(value) = typed {
+                if forwarded
+                    && matches!(
+                        (names[0], value),
+                        ("event_type", DEFAULT_KIND) | ("producer", DEFAULT_SOURCE)
+                    )
+                {
+                    continue;
+                }
+                metadata.insert(names[0].to_owned(), value.to_owned());
+            }
+        }
+        encode_watermill(msg, &metadata)
+    }
+
+    fn decode_fields(
+        &self,
+        ctx: DecodeContext<'_>,
+        fields: &RedisStreamFields,
+    ) -> Result<Message, EventBusError> {
+        WatermillStreamCodec.decode_fields(ctx, fields)
+    }
+
+    fn can_decode(&self, fields: &RedisStreamFields) -> bool {
+        WatermillStreamCodec.can_decode(fields)
+    }
+
+    fn retry_metadata_matches(&self, original: &Message, decoded: &Message) -> bool {
+        metadata_fields(original)
+            .into_iter()
+            .zip(metadata_fields(decoded))
+            .all(|((names, typed), (_, actual))| {
+                let expected = typed.or_else(|| {
+                    names
+                        .iter()
+                        .find_map(|k| original.headers.get(*k).map(String::as_str))
+                });
+                expected.is_none_or(|value| actual.unwrap_or_default() == value)
+            })
+    }
+}
+
+#[cfg(feature = "watermill")]
+const DEFAULT_KIND: &str = "watermill.message";
+#[cfg(feature = "watermill")]
+const DEFAULT_SOURCE: &str = "watermill";
+#[cfg(feature = "watermill")]
+const KIND_KEYS: &[&str] = &["event_type", "type", "kind"];
+#[cfg(feature = "watermill")]
+const SOURCE_KEYS: &[&str] = &["producer", "source"];
+#[cfg(feature = "watermill")]
+const KEY_KEYS: &[&str] = &["key", "partition_key"];
+#[cfg(feature = "watermill")]
+const CONTENT_KEYS: &[&str] = &[HEADER_CONTENT_TYPE, "content_type"];
+#[cfg(feature = "watermill")]
+const VERSION_KEYS: &[&str] = &[HEADER_EVENT_VERSION, "event_version"];
+
+#[cfg(feature = "watermill")]
+fn metadata_fields(msg: &Message) -> [(&'static [&'static str], Option<&str>); 6] {
+    [
+        (KIND_KEYS, Some(msg.kind.as_str())),
+        (SOURCE_KEYS, Some(msg.source.as_str())),
+        (KEY_KEYS, Some(msg.key.as_str())),
+        (CONTENT_KEYS, msg.content_type.as_deref()),
+        (VERSION_KEYS, msg.event_version.as_deref()),
+        (
+            &[HEADER_IDEMPOTENCY_KEY][..],
+            msg.idempotency_key.as_deref(),
+        ),
+    ]
+    .map(|(names, value)| (names, value.filter(|s| !s.is_empty())))
 }
 
 /// Redis entry IDs are `<ms>-<seq>`; the leading milliseconds give a
@@ -600,7 +731,8 @@ mod watermill_stream_codec_tests {
     use rmp_serde::to_vec_named;
 
     use super::{
-        DecodeContext, EncodeContext, RedisStreamCodec, RedisStreamFields, WatermillStreamCodec,
+        DecodeContext, EncodeContext, RedisStreamCodec, RedisStreamFields, WatermillMetadataCodec,
+        WatermillStreamCodec,
     };
 
     fn sample_metadata() -> HashMap<String, String> {
@@ -651,6 +783,112 @@ mod watermill_stream_codec_tests {
             trace_uid: None,
             correlation_uid: None,
         }
+    }
+
+    fn encoded_headers(codec: &dyn RedisStreamCodec, msg: &Message) -> HashMap<String, String> {
+        let fields: RedisStreamFields = codec
+            .encode_fields(EncodeContext { stream: "events" }, msg)
+            .unwrap()
+            .into_iter()
+            .collect();
+        rmp_serde::from_slice(&fields["metadata"]).unwrap()
+    }
+
+    #[test]
+    fn routing_enrichment_requires_opt_in() {
+        let mut msg = sample_message();
+        msg.headers.clear();
+        let legacy = encoded_headers(&WatermillStreamCodec, &msg);
+        assert_eq!(
+            legacy,
+            HashMap::from([
+                ("content-type".into(), "application/json".into()),
+                ("event-version".into(), "v3".into()),
+                ("idempotency-key".into(), msg.uid.clone()),
+            ])
+        );
+        let mut enhanced = encoded_headers(&WatermillMetadataCodec, &msg);
+        assert_eq!(enhanced.remove("event_type"), Some(msg.kind));
+        assert_eq!(enhanced.remove("producer"), Some(msg.source));
+        assert_eq!(enhanced.remove("key"), Some(msg.key));
+        assert_eq!(enhanced, legacy);
+    }
+
+    #[test]
+    fn equal_aliases_keep_their_spelling_and_unknown_headers_survive() {
+        let mut msg = sample_message();
+        msg.headers = HashMap::from([
+            ("type".into(), msg.kind.clone()),
+            ("kind".into(), msg.kind.clone()),
+            ("source".into(), msg.source.clone()),
+            ("partition_key".into(), msg.key.clone()),
+            ("content_type".into(), "application/json".into()),
+            ("event_version".into(), "v3".into()),
+            ("idempotency-key".into(), msg.uid.clone()),
+            ("name".into(), "go.Invoice".into()),
+            ("custom".into(), "".into()),
+        ]);
+        assert_eq!(encoded_headers(&WatermillMetadataCodec, &msg), msg.headers);
+    }
+
+    #[test]
+    fn conflicts_fail_without_disclosing_values_or_changing_legacy_writes() {
+        for key in [
+            "event_type",
+            "type",
+            "kind",
+            "producer",
+            "source",
+            "key",
+            "partition_key",
+            "content-type",
+            "content_type",
+            "event-version",
+            "event_version",
+            "idempotency-key",
+        ] {
+            let mut msg = sample_message();
+            msg.headers.clear();
+            msg.headers.insert(key.into(), "private-value".into());
+            let err = WatermillMetadataCodec
+                .encode_fields(EncodeContext { stream: "events" }, &msg)
+                .unwrap_err();
+            assert!(
+                matches!(err, eventbus_core::EventBusError::Validation(_)),
+                "{key}"
+            );
+            assert!(!err.to_string().contains("private-value"));
+            assert_eq!(
+                encoded_headers(&WatermillStreamCodec, &msg)[key],
+                "private-value"
+            );
+        }
+        let mut msg = sample_message();
+        msg.content_type = None;
+        msg.headers.insert("content_type".into(), "".into());
+        assert!(WatermillMetadataCodec
+            .encode_fields(EncodeContext { stream: "events" }, &msg)
+            .is_err());
+    }
+
+    #[test]
+    fn forwarded_defaults_and_empty_values_do_not_create_routing_metadata() {
+        let mut fields = canonical_fields();
+        fields.remove("metadata");
+        let mut msg = WatermillStreamCodec
+            .decode_fields(decode_context(), &fields)
+            .unwrap();
+        msg.content_type = Some(String::new());
+        msg.event_version = Some(String::new());
+        let headers = encoded_headers(&WatermillMetadataCodec, &msg);
+        assert_eq!(
+            headers,
+            HashMap::from([("idempotency-key".into(), msg.uid.clone())])
+        );
+        msg.headers.clear();
+        let headers = encoded_headers(&WatermillMetadataCodec, &msg);
+        assert_eq!(headers["event_type"], "watermill.message");
+        assert_eq!(headers["producer"], "watermill");
     }
 
     #[test]
