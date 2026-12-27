@@ -2,7 +2,7 @@
 
 Transactional outbox + dispatcher + dead-letter + idempotency trait surface for the [eventbus-contract](https://crates.io/crates/eventbus-contract) workspace.
 
-This crate is **workspace-only in 0.2.x**: it is not published to crates.io or exposed through a facade feature. It provides contracts for database-backed outboxes and relay workers. The traits depend only on `eventbus-core` types; no implementations are bundled.
+This crate is **workspace-only in 0.3.x**: it is not published to crates.io or exposed through a facade feature. It provides contracts for database-backed outboxes and relay workers. The traits depend only on `eventbus-core` types; no implementations are bundled.
 
 ## What's in the crate
 

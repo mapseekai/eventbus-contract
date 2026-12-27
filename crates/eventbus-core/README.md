@@ -85,7 +85,7 @@ pub fn shared_bus<B: StreamBackend>(backend: Arc<B>) -> Result<Arc<dyn Bus>, Eve
 `eventbus-outbox` (transactional outbox + dispatcher traits) and
 `eventbus-integration` (DDD integration-event helpers) live in the
 workspace but are not published to crates.io until a reference
-implementation lands (planned for 0.3.0).
+implementation lands.
 
 ## Design notes
 

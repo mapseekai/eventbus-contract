@@ -21,6 +21,5 @@ weight: 10
 
 ## 当前边界
 
-0.2.x 发布核心、内存、Redis 和 facade crates。`eventbus-outbox` 与
-`eventbus-integration` 已存在于 workspace，但要等到拥有参考实现后随 0.3.0
-发布。库不会替应用决定业务事件 schema、数据库事务边界或幂等键规则。
+0.3.x 发布核心、内存、Redis 和 facade crates。`eventbus-outbox` 与
+`eventbus-integration` 仅限工作区使用。库不会替应用决定业务事件 schema、数据库事务边界或幂等键规则。

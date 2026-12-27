@@ -1,5 +1,5 @@
 //! Redis Streams [`StreamBackend`](eventbus_core::stream::StreamBackend) for
-//! the [`eventbus`](https://docs.rs/eventbus) facade.
+//! the [`eventbus-contract`](https://docs.rs/eventbus-contract) facade.
 //!
 //! - [`RedisBackend`] - production backend over `XADD` / `XREADGROUP` /
 //!   `XACK` / `XAUTOCLAIM`, suitable for at-least-once delivery with consumer
@@ -14,11 +14,11 @@
 //! - [`AutoDetectRedisStreamCodec`] - read-only codec that tries registered
 //!   stream codecs in order, useful for opt-in mixed-format streams.
 //!
-//! Enable via `eventbus-contract = { version = "0.2", features = ["redis"] }`.
+//! Enable via `eventbus-contract = { version = "0.3.0", features = ["redis"] }`.
 //! Pair with [`StreamBus`](eventbus_core::stream::StreamBus) to obtain a
 //! `Publisher + Subscriber`. The `tls` feature wires `redis` over native-TLS.
 //! For Watermill compatibility through the facade, enable
-//! `eventbus-contract = { version = "0.2", features = ["redis-watermill"] }`
+//! `eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }`
 //! and register the Watermill read codec on the stream that consumes Go
 //! Watermill entries.
 

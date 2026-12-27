@@ -9,7 +9,7 @@ weight: 30
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2.1", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
 ```
 
 这个 Feature 会启用 Redis 后端及 Watermill codec。迁移 facade crate 与 Feature 的背景见

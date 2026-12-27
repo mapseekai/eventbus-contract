@@ -8,7 +8,7 @@ weight: 30
 
 ```toml
 [dependencies]
-eventbus-contract = "0.2.1"
+eventbus-contract = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync"] }
 chrono = "0.4"
 bytes = "1"

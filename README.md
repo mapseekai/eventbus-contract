@@ -11,17 +11,17 @@ The project guide is published at
 [mapseekai.github.io/eventbus-contract](https://mapseekai.github.io/eventbus-contract/).
 Use it for installation, backend guides, delivery semantics, configuration
 constraints, and contributor documentation. Exact API signatures remain on
-[docs.rs](https://docs.rs/eventbus-contract/0.2.5/eventbus_contract/).
+[docs.rs](https://docs.rs/eventbus-contract/0.3.0/eventbus_contract/).
 
 ## Workspace layout
 
-| Crate | What it provides | Published in 0.2.x |
+| Crate | What it provides | Published in 0.3.x |
 |---|---|:---:|
 | `eventbus-core` | Object-safe traits (`Publisher`, `Subscriber`, `Handler`, `Delivery`, `DeliveryControl`), value types, generic `StreamBus`. | ✅ |
 | `eventbus-memory` | In-process `StreamBackend` behind the default-on `test-utils` feature. | ✅ |
 | `eventbus-redis` | Production `RedisBackend` over `XADD` / `XREADGROUP` / `XACK` / `XAUTOCLAIM`, with optional Watermill Redis Stream codecs. | ✅ |
-| `eventbus-outbox` | Transactional outbox + dispatcher + dead-letter + idempotency traits. | 🛑 0.3.0 (awaiting reference impl) |
-| `eventbus-integration` | DDD integration-event helpers (`IntegrationEvent`, `MessageFactory`, `EventPublisher`). | 🛑 0.3.0 (awaiting reference impl) |
+| `eventbus-outbox` | Transactional outbox + dispatcher + dead-letter + idempotency traits. | Workspace only |
+| `eventbus-integration` | DDD integration-event helpers (`IntegrationEvent`, `MessageFactory`, `EventPublisher`). | Workspace only |
 | `eventbus-contract` | Facade — re-exports the published crates behind feature flags. | ✅ |
 
 ## Features (facade)
@@ -31,11 +31,13 @@ constraints, and contributor documentation. Exact API signatures remain on
 - `redis-watermill` - Redis Streams backend plus Watermill canonical entry decoding.
 - `tracing` — `tracing` instrumentation on hot paths.
 
-`outbox` and `integration` features are reserved for 0.3.0. The trait crates
-live in this workspace today but are not yet published to crates.io because
-they have no reference implementation. Once a concrete impl ships
-(e.g. `eventbus-postgres-outbox`), the trait crates and their facade
-features will land together.
+The outbox and integration crates remain workspace-only in 0.3.0.
+
+## Upgrading from 0.2
+
+`AtMostOnce` requires `AutoOnReceive`, zero retries and a separate dead-letter
+topic if configured. Review pending entries before switching consumers.
+See the [0.3 migration guide](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md).
 
 ## Quickstart
 
@@ -44,7 +46,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.2.5"
+eventbus-contract = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -86,7 +88,7 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.2.5", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
 ```
 
 ## Migrating from `eventbus-contract` 0.1
