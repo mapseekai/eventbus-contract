@@ -40,7 +40,7 @@ use std::time::Duration;
 use chrono::Utc;
 use dashmap::DashMap;
 use redis::aio::{ConnectionLike, ConnectionManager, MultiplexedConnection};
-use redis::streams::{StreamId, StreamRangeReply, StreamReadReply};
+use redis::streams::StreamId;
 use redis::{FromRedisValue, Value};
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
@@ -90,7 +90,7 @@ impl ConnectionLike for CommandConnection {
     }
 }
 
-/// Pre-decode upper bound on the raw envelope size (8 MiB).
+/// Upper bound on encoded field values before publish and decode (8 MiB).
 ///
 /// Stops adversarial / runaway producers from forcing the codec to allocate
 /// arbitrarily large structures. Roughly 2× the default 4 MiB payload cap to
@@ -559,6 +559,7 @@ impl StreamBackend for RedisBackend {
     async fn publish(&self, stream: &str, message: Message) -> Result<String, EventBusError> {
         let codec = self.registry.write_codec(stream);
         let fields = codec.encode_fields(EncodeContext { stream }, &message)?;
+        validate_encoded_fields(&fields)?;
 
         let mut conn = self.conn.clone();
         let mut cmd = redis::cmd("XADD");
@@ -582,6 +583,7 @@ impl StreamBackend for RedisBackend {
         min_idle: Duration,
         count: usize,
     ) -> Result<Vec<FetchedEntry>, EventBusError> {
+        let min_idle_ms = redis_duration_millis(min_idle, "claim idle timeout")?;
         let mut conn = self.conn.clone();
         let cursor_key: ReclaimCursorKey =
             (stream.to_string(), group.to_string(), consumer.to_string());
@@ -597,7 +599,7 @@ impl StreamBackend for RedisBackend {
             .arg(stream)
             .arg(group)
             .arg(consumer)
-            .arg(min_idle.as_millis() as u64)
+            .arg(min_idle_ms)
             .arg(&start)
             .arg("COUNT")
             .arg(count)
@@ -637,12 +639,15 @@ impl StreamBackend for RedisBackend {
         count: usize,
         timeout: Duration,
     ) -> Result<Vec<FetchedEntry>, EventBusError> {
+        let deadline = Instant::now().checked_add(timeout).ok_or_else(|| {
+            EventBusError::Validation("read timeout exceeds the supported timer range".into())
+        })?;
+        let timeout_ms = redis_duration_millis(timeout, "read timeout")?;
         if count == 0 {
             return Ok(Vec::new());
         }
         let mut conn = self.read_connection(stream, group, consumer).await?;
         let blocking = self.read_client.is_some() && !timeout.is_zero();
-        let deadline = Instant::now() + timeout;
         loop {
             let mut cmd = redis::cmd("XREADGROUP");
             cmd.arg("GROUP")
@@ -652,9 +657,9 @@ impl StreamBackend for RedisBackend {
                 .arg(count);
             if blocking {
                 // Redis interprets BLOCK 0 as infinite, not as a zero timeout.
-                cmd.arg("BLOCK").arg(timeout.as_millis().max(1) as u64);
+                cmd.arg("BLOCK").arg(timeout_ms.max(1));
             }
-            let result: Result<StreamReadReply, _> = cmd
+            let result: Result<Value, _> = cmd
                 .arg("STREAMS")
                 .arg(stream)
                 .arg(">")
@@ -662,7 +667,6 @@ impl StreamBackend for RedisBackend {
                 .await;
             let reply = match result {
                 Ok(reply) => reply,
-                Err(err) if is_nil_response(&err) => StreamReadReply { keys: Vec::new() },
                 Err(err) => {
                     self.read_connections.remove(&(
                         stream.to_owned(),
@@ -676,12 +680,7 @@ impl StreamBackend for RedisBackend {
                 }
             };
             let codec = self.registry.read_codec(stream, group, consumer);
-            let entries: Vec<_> = reply
-                .keys
-                .into_iter()
-                .flat_map(|key| key.ids)
-                .map(|entry| decode_entry(stream, entry, false, codec.as_ref()))
-                .collect();
+            let entries = parse_read_reply(reply, stream, codec.as_ref())?;
             if !entries.is_empty() || blocking || Instant::now() >= deadline {
                 return self.delivery_states(stream, group, entries, false).await;
             }
@@ -732,6 +731,64 @@ impl StreamBackend for RedisBackend {
 // ---------------------------------------------------------------------------
 // Parsing helpers
 // ---------------------------------------------------------------------------
+
+fn redis_duration_millis(duration: Duration, name: &str) -> Result<i64, EventBusError> {
+    i64::try_from(duration.as_millis()).map_err(|_| {
+        EventBusError::Validation(format!("{name} exceeds Redis' signed millisecond range"))
+    })
+}
+
+fn parse_read_reply(
+    raw: Value,
+    stream: &str,
+    codec: &dyn RedisStreamCodec,
+) -> Result<Vec<FetchedEntry>, EventBusError> {
+    // Parse stream names and IDs first, leaving field names as raw values.
+    // A non-UTF-8 field name must only quarantine its own entry, not the batch.
+    // This also handles RESP3 maps and an idle nil response without treating
+    // unrelated Redis deserialization errors as an empty read.
+    let streams: Vec<(String, Value)> = FromRedisValue::from_redis_value(raw)
+        .map_err(|err| EventBusError::source("decode XREADGROUP streams", err))?;
+    let mut entries = Vec::new();
+    for (_, raw_entries) in streams {
+        entries.extend(parse_entries(raw_entries, stream, false, codec)?);
+    }
+    Ok(entries)
+}
+
+fn parse_entries(
+    raw: Value,
+    stream: &str,
+    redelivered: bool,
+    codec: &dyn RedisStreamCodec,
+) -> Result<Vec<FetchedEntry>, EventBusError> {
+    let entries: Vec<(String, Value)> = FromRedisValue::from_redis_value(raw)
+        .map_err(|err| EventBusError::source("decode Redis stream entry IDs", err))?;
+    Ok(entries
+        .into_iter()
+        .map(|(id, raw_fields)| {
+            let map = match FromRedisValue::from_redis_value(raw_fields) {
+                Ok(map) => map,
+                Err(err) => {
+                    return FetchedEntry::Malformed {
+                        id,
+                        error: EventBusError::source("decode Redis stream field names", err),
+                    };
+                }
+            };
+            decode_entry(
+                stream,
+                StreamId {
+                    id,
+                    map,
+                    ..StreamId::default()
+                },
+                redelivered,
+                codec,
+            )
+        })
+        .collect())
+}
 
 /// Decode a single Redis Stream entry (`StreamId`) into a `FetchedEntry`.
 ///
@@ -813,17 +870,12 @@ fn parse_autoclaim(
             .map_err(|err| EventBusError::source("decode XAUTOCLAIM cursor", err))?;
 
     // Move the entries into the parser: cloning this Value copies every payload.
-    let range: StreamRangeReply =
-        FromRedisValue::from_redis_value(items.next().expect("validated response length"))
-            .map_err(|err| EventBusError::source("decode XAUTOCLAIM entries", err))?;
-
-    // Per-entry decoding (no `?`) so a corrupt entry becomes `Malformed`
-    // instead of poisoning the whole reclaim batch.
-    let claimed = range
-        .ids
-        .into_iter()
-        .map(|entry| decode_entry(stream, entry, true, codec))
-        .collect();
+    let claimed = parse_entries(
+        items.next().expect("validated response length"),
+        stream,
+        true,
+        codec,
+    )?;
 
     Ok((next_start, claimed))
 }
@@ -872,6 +924,20 @@ fn check_raw_field_size(
     Ok(())
 }
 
+fn validate_encoded_fields(fields: &[(String, Vec<u8>)]) -> Result<(), EventBusError> {
+    let mut total_raw_bytes = 0;
+    for (index, (field, bytes)) in fields.iter().enumerate() {
+        check_raw_field_size(
+            "before XADD",
+            field,
+            bytes.len(),
+            &mut total_raw_bytes,
+            index + 1,
+        )?;
+    }
+    Ok(())
+}
+
 /// Codecs may produce either text or binary; accept both Redis Value shapes.
 fn redis_value_to_bytes(value: Value) -> Result<Vec<u8>, redis::RedisError> {
     match value {
@@ -909,16 +975,6 @@ fn delivery_attempt(message: &Message, deliveries: u32) -> Option<u32> {
 /// future redis-rs error-formatting change cannot silently regress this check.
 fn is_busygroup(err: &redis::RedisError) -> bool {
     err.code() == Some("BUSYGROUP")
-}
-
-/// When XREADGROUP has no new messages Redis returns nil, which surfaces as
-/// an `UnexpectedReturnType` deserialization error against `StreamReadReply`.
-///
-/// `UnexpectedReturnType` can also arise from genuine deserialization bugs;
-/// callers should make sure they reach this check only on `XREADGROUP` paths
-/// where a nil reply is the expected idle-empty signal.
-fn is_nil_response(err: &redis::RedisError) -> bool {
-    matches!(err.kind(), redis::ErrorKind::UnexpectedReturnType)
 }
 
 // ---------------------------------------------------------------------------
@@ -1017,6 +1073,134 @@ mod tests {
         match entry {
             FetchedEntry::Malformed { id, .. } => Some(id.as_str()),
             FetchedEntry::Decoded(_) => None,
+        }
+    }
+
+    #[test]
+    fn durations_must_fit_redis_signed_milliseconds() {
+        assert_eq!(redis_duration_millis(Duration::ZERO, "test").unwrap(), 0);
+        assert_eq!(
+            redis_duration_millis(Duration::from_nanos(1), "test").unwrap(),
+            0
+        );
+        assert_eq!(
+            redis_duration_millis(Duration::from_millis(1), "test").unwrap(),
+            1
+        );
+        let maximum = Duration::from_millis(i64::MAX as u64);
+        assert_eq!(redis_duration_millis(maximum, "test").unwrap(), i64::MAX);
+        for invalid in [
+            maximum + Duration::from_millis(1),
+            Duration::from_millis(u64::MAX) + Duration::from_millis(1),
+            Duration::MAX,
+        ] {
+            assert!(matches!(
+                redis_duration_millis(invalid, "test"),
+                Err(EventBusError::Validation(_))
+            ));
+        }
+    }
+
+    fn test_message() -> Message {
+        Message {
+            uid: "good".into(),
+            topic: eventbus_core::Topic::new("events").unwrap(),
+            key: "entity-1".into(),
+            kind: "created".into(),
+            source: "tests".into(),
+            occurred_at: Utc::now(),
+            headers: HashMap::new(),
+            payload: bytes::Bytes::from_static(b"payload"),
+            content_type: None,
+            event_version: None,
+            idempotency_key: None,
+            expires_at: None,
+            trace_uid: None,
+            correlation_uid: None,
+        }
+    }
+
+    fn raw_entries_with_binary_field_name() -> Value {
+        Value::Array(vec![
+            Value::Array(vec![
+                Value::BulkString(b"1-0".to_vec()),
+                Value::Array(vec![Value::BulkString(vec![0xff]), Value::Int(1)]),
+            ]),
+            Value::Array(vec![
+                Value::BulkString(b"2-0".to_vec()),
+                Value::Array(vec![
+                    Value::BulkString(b"message".to_vec()),
+                    Value::BulkString(JsonCodec.encode(&test_message()).unwrap()),
+                ]),
+            ]),
+        ])
+    }
+
+    #[test]
+    fn read_reply_quarantines_binary_field_names_in_resp2_and_resp3() {
+        for raw in [
+            Value::Array(vec![Value::Array(vec![
+                Value::BulkString(b"events".to_vec()),
+                raw_entries_with_binary_field_name(),
+            ])]),
+            Value::Map(vec![(
+                Value::BulkString(b"events".to_vec()),
+                raw_entries_with_binary_field_name(),
+            )]),
+        ] {
+            let entries = parse_read_reply(raw, "events", &EnvelopeStreamCodec::default()).unwrap();
+            assert_eq!(entries.len(), 2);
+            assert_eq!(malformed_id(&entries[0]), Some("1-0"));
+            assert!(matches!(&entries[1], FetchedEntry::Decoded(entry)
+                if entry.id == "2-0" && entry.message.uid == "good" && !entry.state.redelivered));
+        }
+    }
+
+    #[test]
+    fn read_reply_distinguishes_idle_nil_from_invalid_structure() {
+        let codec = EnvelopeStreamCodec::default();
+        assert!(parse_read_reply(Value::Nil, "events", &codec)
+            .unwrap()
+            .is_empty());
+        assert!(parse_read_reply(Value::Int(1), "events", &codec).is_err());
+    }
+
+    #[test]
+    fn autoclaim_quarantines_binary_field_names_and_keeps_next_cursor() {
+        let raw = Value::Array(vec![
+            Value::BulkString(b"3-0".to_vec()),
+            raw_entries_with_binary_field_name(),
+            Value::Array(Vec::new()),
+        ]);
+        let (cursor, entries) =
+            parse_autoclaim(raw, "events", &EnvelopeStreamCodec::default()).unwrap();
+        assert_eq!(cursor, "3-0");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(malformed_id(&entries[0]), Some("1-0"));
+        assert!(matches!(&entries[1], FetchedEntry::Decoded(entry)
+            if entry.id == "2-0" && entry.message.uid == "good" && entry.state.redelivered));
+    }
+
+    #[test]
+    fn encoded_fields_use_the_same_size_boundary_as_reads() {
+        for lengths in [
+            vec![MAX_RAW_PAYLOAD_BYTES],
+            vec![MAX_RAW_PAYLOAD_BYTES + 1],
+            vec![MAX_RAW_PAYLOAD_BYTES / 2, MAX_RAW_PAYLOAD_BYTES / 2],
+            vec![MAX_RAW_PAYLOAD_BYTES / 2, MAX_RAW_PAYLOAD_BYTES / 2 + 1],
+        ] {
+            let expected = lengths.iter().sum::<usize>() <= MAX_RAW_PAYLOAD_BYTES;
+            let fields: Vec<_> = lengths
+                .into_iter()
+                .enumerate()
+                .map(|(index, length)| (index.to_string(), vec![0; length]))
+                .collect();
+            assert_eq!(validate_encoded_fields(&fields).is_ok(), expected);
+            let raw = fields
+                .into_iter()
+                .map(|(key, value)| (key, Value::BulkString(value)))
+                .collect();
+            assert_eq!(entry_fields("1-0", raw).is_ok(), expected);
         }
     }
 

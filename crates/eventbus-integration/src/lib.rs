@@ -1,14 +1,17 @@
-//! DDD integration-event surface for the
-//! [`eventbus`](https://docs.rs/eventbus) facade.
+//! DDD integration-event contracts built on [`eventbus_core`].
 //!
 //! - [`IntegrationEvent`] — domain-event trait that contributes the kind,
-//!   topic, and payload bytes.
+//!   topic, and business key.
 //! - [`MessageFactory`] — builds an [`eventbus_core::Message`] envelope from
-//!   an `IntegrationEvent`, applying tracing/idempotency headers.
-//! - [`EventPublisher`] — thin wrapper around [`eventbus_core::Publisher`]
-//!   that accepts integration events directly.
+//!   an `IntegrationEvent`.
+//! - [`EventPublisher`] — publishing interface that accepts integration
+//!   events directly.
 //!
-//! Enable via `eventbus-contract = { version = "0.2", features = ["integration"] }`.
+//! Applications provide the implementations of these traits.
+//!
+//! Workspace-only in 0.2.x: this crate is not published to crates.io or
+//! re-exported by the facade. Use a path dependency to its directory in a
+//! local checkout and import these traits from `eventbus_integration`.
 
 pub mod integration;
 

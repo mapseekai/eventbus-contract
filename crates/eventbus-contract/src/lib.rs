@@ -3,16 +3,16 @@
 //!
 //! Use [`prelude`] for the common imports, then pick a backend via features:
 //!
-//! - `memory` (default): in-process [`MemoryStreamBackend`](memory) for
+//! - `memory` (default): in-process `MemoryStreamBackend` for
 //!   tests, examples, and local development.
-//! - `redis`: production [`RedisBackend`](redis) over Redis Streams /
+//! - `redis`: production `RedisBackend` over Redis Streams /
 //!   consumer groups (requires the `redis` server).
 //! - `redis-watermill`: extends the Redis backend with Watermill canonical
 //!   Redis Stream entry decoding for streams that opt in.
 //! - `tracing`: enables `tracing` instrumentation on hot paths.
 //!
-//! `outbox` and `integration` features are reserved for 0.3.0 — those trait
-//! crates are workspace-only in 0.2.0 (no reference implementation yet).
+//! In 0.2.x, `eventbus-outbox` and `eventbus-integration` are workspace-only
+//! trait crates. Use path dependencies for them in a local checkout.
 //!
 //! Recommended setup:
 //!

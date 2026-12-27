@@ -579,3 +579,204 @@ async fn zero_timeout_read_returns_immediately_on_an_empty_stream() {
         .unwrap()
         .is_empty());
 }
+
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn regression_binary_field_names_do_not_block_read_or_reclaim() {
+    for protocol in [redis::ProtocolVersion::RESP2, redis::ProtocolVersion::RESP3] {
+        let info = client().get_connection_info().clone();
+        let settings = info.redis_settings().clone().set_protocol(protocol);
+        let client = redis::Client::open(info.set_redis_settings(settings)).unwrap();
+        let backend = RedisBackend::from_client(client.clone()).await.unwrap();
+        let stream = stream();
+        backend.create_group(&stream, "group", "0").await.unwrap();
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        let bad_id: String = redis::cmd("XADD")
+            .arg(&stream)
+            .arg("*")
+            .arg(&[0xff_u8][..])
+            .arg("binary field name")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        let good_id = backend.publish(&stream, message(&stream)).await.unwrap();
+        let entries = backend
+            .read_new(&stream, "group", "first", 2, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &bad_id));
+        assert!(matches!(&entries[1], FetchedEntry::Decoded(entry) if entry.id == good_id));
+
+        let entries = backend
+            .reclaim_idle(&stream, "group", "second", Duration::ZERO, 2)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(matches!(&entries[0], FetchedEntry::Malformed { id, .. } if id == &bad_id));
+        assert!(matches!(&entries[1], FetchedEntry::Decoded(entry)
+            if entry.id == good_id && entry.state.redelivered && entry.state.attempt == 2));
+        backend
+            .ack_many(&stream, "group", &[bad_id, good_id])
+            .await
+            .unwrap();
+        assert!(backend
+            .reclaim_idle(&stream, "group", "second", Duration::ZERO, 2)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(backend
+            .read_new(&stream, "group", "first", 1, Duration::ZERO)
+            .await
+            .unwrap()
+            .is_empty());
+        backend.forget_consumer(&stream, "group", "first").await;
+        redis::cmd("DEL")
+            .arg(&stream)
+            .arg(metadata_key(&stream, "group"))
+            .query_async::<usize>(&mut conn)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn regression_oversized_encoded_headers_are_rejected_before_xadd() {
+    let backend = Arc::new(RedisBackend::from_client(client()).await.unwrap());
+    let stream = stream();
+    backend.create_group(&stream, "group", "0").await.unwrap();
+    let bus = StreamBus::new(Arc::clone(&backend), StreamBusOptions::default()).unwrap();
+    let mut oversized = message(&stream);
+    oversized
+        .headers
+        .insert("large".into(), "x".repeat(8 * 1024 * 1024));
+    let error = bus
+        .publish(oversized, eventbus_core::PublishOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("MAX_RAW_PAYLOAD_BYTES"),
+        "{error}"
+    );
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    let count: usize = redis::cmd("XLEN")
+        .arg(&stream)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        count, 0,
+        "rejected publish must not append an unreadable entry"
+    );
+
+    let mut healthy = message(&stream);
+    healthy.headers.insert("small".into(), "x".repeat(1024));
+    bus.publish(healthy, eventbus_core::PublishOptions::default())
+        .await
+        .unwrap();
+    let entries = backend
+        .read_new(&stream, "group", "worker", 1, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    let entry = decoded(entries.into_iter().next().unwrap());
+    assert_eq!(entry.message.headers["small"].len(), 1024);
+    backend.ack(&stream, "group", &entry.id).await.unwrap();
+    backend.forget_consumer(&stream, "group", "worker").await;
+    redis::cmd("DEL")
+        .arg(&stream)
+        .arg(metadata_key(&stream, "group"))
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn regression_duration_bounds_fail_before_delivery_side_effects() {
+    let backend = RedisBackend::from_client(client()).await.unwrap();
+    let stream = stream();
+    backend.create_group(&stream, "group", "0").await.unwrap();
+    let original = backend.publish(&stream, message(&stream)).await.unwrap();
+    let wrapped = Duration::from_millis(u64::MAX) + Duration::from_millis(1);
+    for invalid in [Duration::MAX, wrapped] {
+        let result = backend
+            .read_new(&stream, "group", "invalid", 1, invalid)
+            .await;
+        assert!(
+            matches!(result, Err(EventBusError::Validation(_))),
+            "{result:?}"
+        );
+    }
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    let pending: redis::Value = redis::cmd("XPENDING")
+        .arg(&stream)
+        .arg("group")
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert!(
+        matches!(pending, redis::Value::Array(items) if items.first() == Some(&redis::Value::Int(0)))
+    );
+
+    let entries = backend
+        .read_new(&stream, "group", "normal", 1, Duration::ZERO)
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(decoded(entries.into_iter().next().unwrap()).id, original);
+    for invalid in [Duration::MAX, wrapped] {
+        let result = backend
+            .reclaim_idle(&stream, "group", "invalid", invalid, 1)
+            .await;
+        assert!(
+            matches!(result, Err(EventBusError::Validation(_))),
+            "{result:?}"
+        );
+    }
+    let pending: Vec<(String, String, u64, u64)> = redis::cmd("XPENDING")
+        .arg(&stream)
+        .arg("group")
+        .arg("-")
+        .arg("+")
+        .arg(1)
+        .query_async(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].0, original);
+    assert_eq!(pending[0].1, "normal");
+    assert_eq!(
+        pending[0].3, 1,
+        "invalid reclaim must not increment delivery count"
+    );
+    assert!(backend
+        .reclaim_idle(&stream, "group", "other", Duration::from_secs(3600), 1)
+        .await
+        .unwrap()
+        .is_empty());
+
+    for duration in [
+        Duration::ZERO,
+        Duration::from_nanos(1),
+        Duration::from_millis(2),
+    ] {
+        let entries = timeout(
+            Duration::from_secs(3),
+            backend.read_new(&stream, "group", "normal", 1, duration),
+        )
+        .await
+        .expect("zero or sub-millisecond timeout must not issue BLOCK 0")
+        .unwrap();
+        assert!(entries.is_empty());
+    }
+    backend.ack(&stream, "group", &original).await.unwrap();
+    backend.forget_consumer(&stream, "group", "normal").await;
+    redis::cmd("DEL")
+        .arg(&stream)
+        .arg(metadata_key(&stream, "group"))
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}

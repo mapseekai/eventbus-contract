@@ -9,24 +9,27 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use eventbus_core::stream::{FetchedEntry, StreamBackend, StreamBus, StreamBusOptions};
-use eventbus_core::{EventBusError, Headers, Message, PublishOptions, Topic};
+use eventbus_core::{
+    BackpressurePolicy, EventBusError, Headers, Message, OverflowStrategy, PublishOptions, Topic,
+};
 use eventbus_memory::MemoryStreamBackend;
-use tokio::time::sleep;
+use tokio::sync::Barrier;
+use tokio::time::timeout;
 
 struct GatedBackend {
     inner: Arc<MemoryStreamBackend>,
     in_flight: AtomicUsize,
     max_in_flight: AtomicUsize,
-    hold: Duration,
+    batch: Barrier,
 }
 
 impl GatedBackend {
-    fn new(inner: Arc<MemoryStreamBackend>, hold: Duration) -> Self {
+    fn new(inner: Arc<MemoryStreamBackend>, width: usize) -> Self {
         Self {
             inner,
             in_flight: AtomicUsize::new(0),
             max_in_flight: AtomicUsize::new(0),
-            hold,
+            batch: Barrier::new(width),
         }
     }
 
@@ -48,9 +51,12 @@ impl StreamBackend for GatedBackend {
     async fn publish(&self, stream: &str, message: Message) -> Result<String, EventBusError> {
         let now = self.in_flight.fetch_add(1, Ordering::SeqCst) + 1;
         self.max_in_flight.fetch_max(now, Ordering::SeqCst);
-        // Hold long enough that other tasks can pile up if the bus does not
-        // gate them.
-        sleep(self.hold).await;
+        // Even a barrier of one must allow an overscheduled peer to run.
+        tokio::task::yield_now().await;
+        // Each fixture publishes a multiple of the expected parallelism.
+        timeout(Duration::from_secs(3), self.batch.wait())
+            .await
+            .expect("publish tasks failed to fill the batch");
         let res = self.inner.publish(stream, message).await;
         self.in_flight.fetch_sub(1, Ordering::SeqCst);
         res
@@ -109,7 +115,7 @@ fn message(uid: &str) -> Message {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn publish_batch_respects_parallelism_cap() {
     let inner = Arc::new(MemoryStreamBackend::default());
-    let backend = Arc::new(GatedBackend::new(inner, Duration::from_millis(50)));
+    let backend = Arc::new(GatedBackend::new(inner, 2));
 
     let parallelism = 2;
     let opts = StreamBusOptions::default().with_publish_batch_parallelism(parallelism);
@@ -135,4 +141,34 @@ async fn publish_batch_respects_parallelism_cap() {
         observed >= 1,
         "max observed in-flight publishes should be >= 1, got {observed}"
     );
+}
+
+#[tokio::test]
+async fn publish_batch_uses_the_smaller_global_and_per_call_concurrency_limit() {
+    for (global, per_call) in [(32, 1), (1, 8), (4, 2)] {
+        let backend = Arc::new(GatedBackend::new(
+            Arc::new(MemoryStreamBackend::default()),
+            global.min(per_call),
+        ));
+        let bus = StreamBus::new(
+            Arc::clone(&backend),
+            StreamBusOptions::new().with_publish_batch_parallelism(global),
+        )
+        .unwrap();
+        let options = PublishOptions::new().with_backpressure(BackpressurePolicy {
+            max_in_flight: per_call,
+            max_pending_acks: per_call,
+            max_batch_size: 1,
+            overflow_strategy: OverflowStrategy::Reject,
+        });
+        let outcome = bus
+            .publish_batch(
+                (0..4).map(|i| message(&format!("message-{i}"))).collect(),
+                options,
+            )
+            .await
+            .unwrap();
+        assert_eq!(outcome.ok_count(), 4);
+        assert_eq!(backend.observed_max(), global.min(per_call));
+    }
 }

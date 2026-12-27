@@ -13,11 +13,9 @@ use super::backend::{SharedBackend, StreamBackend};
 
 /// Single message in flight.
 ///
-/// The `_permit` field is an [`OwnedSemaphorePermit`] whose `Drop` returns the
-/// slot to `RuntimeState::limiter`. This is the single source of truth for
-/// in-flight accounting: the permit is held for the full handler + ack
-/// round-trip, and auto-released on every termination path (ack, nack,
-/// retry, handler panic, task cancel, Delivery dropped without finalize).
+/// Capacity is shared with the handler task and any queued ACK. The slot is
+/// returned only when all three have finished, including when the handler
+/// transfers this delivery elsewhere or cancels an enqueued ACK's response.
 ///
 /// Acks are batched: `mark_acked` sends the message ID to a background
 /// flusher via `ack_tx`, then awaits a oneshot for the result. This turns
@@ -33,7 +31,7 @@ pub(super) struct StreamDelivery<B: StreamBackend> {
     pub(super) message: Arc<Message>,
     pub(super) state: DeliveryState,
     config: Arc<SubscriptionConfig>,
-    _permit: OwnedSemaphorePermit,
+    permit: Arc<OwnedSemaphorePermit>,
 }
 
 impl<B: StreamBackend> StreamDelivery<B> {
@@ -44,7 +42,7 @@ impl<B: StreamBackend> StreamDelivery<B> {
         message: Arc<Message>,
         state: DeliveryState,
         config: Arc<SubscriptionConfig>,
-        permit: OwnedSemaphorePermit,
+        permit: Arc<OwnedSemaphorePermit>,
     ) -> Self {
         Self {
             backend,
@@ -53,7 +51,7 @@ impl<B: StreamBackend> StreamDelivery<B> {
             message,
             state,
             config,
-            _permit: permit,
+            permit,
         }
     }
 
@@ -64,6 +62,7 @@ impl<B: StreamBackend> StreamDelivery<B> {
             .send(AckRequest {
                 id: self.message_id.clone(),
                 done: done_tx,
+                _permit: Arc::clone(&self.permit),
             })
             .await
             .map_err(|_| EventBusError::Internal("ack flusher shut down".into()))?;

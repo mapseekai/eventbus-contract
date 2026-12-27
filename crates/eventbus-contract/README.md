@@ -3,9 +3,9 @@
 [![Crates.io](https://img.shields.io/crates/v/eventbus-contract.svg)](https://crates.io/crates/eventbus-contract)
 [![Docs.rs](https://docs.rs/eventbus-contract/badge.svg)](https://docs.rs/eventbus-contract)
 
-Object-safe event-bus contract for Rust, with a Redis Streams backend, an in-process backend for tests, plus optional outbox + DDD integration-event helpers — all behind feature flags.
+This facade re-exports the object-safe Rust event bus traits from [`eventbus-core`](https://crates.io/crates/eventbus-core). It includes an in-process backend by default. Enable `redis` for Redis Streams.
 
-This is the **facade crate**. It re-exports the contract traits from [`eventbus-core`](https://crates.io/crates/eventbus-core) plus the chosen backends and helpers.
+The outbox and integration-event traits are available as workspace path dependencies in 0.2.x.
 
 ## Quickstart
 

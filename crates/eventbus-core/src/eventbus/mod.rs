@@ -321,7 +321,10 @@ pub struct PublishOptions {
     pub idempotency_key: Option<String>,
     pub backpressure: Option<BackpressurePolicy>,
     pub topic_ttl: Option<Duration>,
+    /// Check the input content type before backend encoding. A typed value takes
+    /// precedence over the canonical header. Codecs may map metadata differently.
     pub expected_content_type: Option<String>,
+    /// Check the input event version before encoding, using the typed value first.
     pub expected_event_version: Option<String>,
 }
 
@@ -498,6 +501,18 @@ impl SubscriptionConfig {
     pub fn max_pending_acks(&self) -> usize {
         self.max_pending_acks
     }
+    pub(crate) fn max_attempts(&self) -> Result<u32, EventBusError> {
+        u32::try_from(self.max_retry)
+            .ok()
+            .and_then(|retry| retry.checked_add(1))
+            .ok_or_else(|| {
+                EventBusError::Validation(
+                    "max retry plus the initial attempt must fit in u32".into(),
+                )
+            })
+    }
+
+    /// Maximum retries after the initial attempt, at most `u32::MAX - 1`.
     #[must_use]
     pub fn max_retry(&self) -> usize {
         self.max_retry
@@ -554,6 +569,8 @@ impl SubscriptionConfigBuilder {
         self.cfg.consumer_name = n;
         self
     }
+    /// Set the retries after the initial attempt. `build` rejects values
+    /// greater than `u32::MAX - 1` so the total attempt count fits in `u32`.
     pub fn max_retry(mut self, n: usize) -> Self {
         self.cfg.max_retry = n;
         self
@@ -654,6 +671,8 @@ impl SubscriptionConfig {
     /// Check config consistency without mutating fields.
     /// Call `apply_defaults` first, or use `normalize_and_validate`.
     pub fn validate(&self) -> Result<(), EventBusError> {
+        self.max_attempts()?;
+
         if self.ordering_mode.is_none() {
             return Err(EventBusError::Validation(
                 "ordering mode is required".into(),
@@ -1033,6 +1052,34 @@ mod tests {
     }
     fn group() -> ConsumerGroup {
         ConsumerGroup::new("cg.test").expect("group")
+    }
+
+    #[test]
+    fn subscription_config_retry_budget_includes_the_initial_attempt() {
+        for retries in [0, 16, u32::MAX - 1] {
+            let retries = usize::try_from(retries).unwrap();
+            let cfg = SubscriptionConfig::builder(topic(), group())
+                .max_retry(retries)
+                .build()
+                .expect("total attempts fit in u32");
+            assert_eq!(cfg.max_retry(), retries);
+        }
+
+        for retries in [usize::try_from(u32::MAX).unwrap(), usize::MAX] {
+            let result = SubscriptionConfig::builder(topic(), group())
+                .max_retry(retries)
+                .build();
+            assert!(matches!(result, Err(EventBusError::Validation(_))));
+        }
+    }
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn subscription_config_rejects_retry_budget_that_would_truncate() {
+        let result = SubscriptionConfig::builder(topic(), group())
+            .max_retry(1usize << 32)
+            .build();
+        assert!(matches!(result, Err(EventBusError::Validation(_))));
     }
 
     #[test]
