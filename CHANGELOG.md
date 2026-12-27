@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5 - 2026-12-27
+
+- Validate retry budgets, ACK batch capacity and timer ranges before starting work.
+- Keep in-flight capacity occupied until handlers, deliveries and queued ACKs finish, including when a waiter is cancelled.
+- Honor the tighter of the global and per-call batch publish limits. Check explicit content type and event version expectations before encoding.
+- Reject encoded Redis field values exceeding 8 MiB individually or in total before XADD. Isolate malformed field names on reads and reclaims so healthy entries can proceed.
+- Clarify local dependencies for the workspace-only outbox and integration crates and document Redis limits.
+
 ## 0.2.4 - 2026-12-27
 
 - Reject stream concurrency above Tokio's semaphore limit before creating a consumer group.
