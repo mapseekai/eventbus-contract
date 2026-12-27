@@ -1,9 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.3 - 2026-12-27
 
 - Add opt-in `WatermillEventTimeCodec` to preserve explicitly declared business timestamps across Redis retries and dead letters. Existing codecs and defaults are unchanged.
-- Document explicit Go CQRS naming and verify both directions with a Redis subscriber, a Go event handler and a Go-published receipt.
+- Document explicit Go CQRS naming and verify both directions with a Redis subscriber, a Go event handler and a Go-published receipt. See the [Watermill guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/).
 
 ## 0.3.2 - 2026-12-27
 

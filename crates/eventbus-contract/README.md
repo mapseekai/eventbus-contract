@@ -20,7 +20,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.3.2"
+eventbus-contract = "0.3.3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -65,7 +65,7 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.3", features = ["redis-watermill"] }
 ```
 
 To write routing and schema metadata for Go consumers, configure the stream
@@ -118,6 +118,46 @@ It never generates an ID. A nonempty typed ID that differs from an explicit
 `correlation_id` header fails before XADD. Check group and subscription reader
 overrides so retries retain both representations.
 
+### Explicit event time and Go CQRS
+
+With `redis-watermill` enabled, use this configuration to keep correlation IDs
+and preserve a known business timestamp through retries and dead letters.
+Set `msg.occurred_at` from the original event before calling `prepare_order`
+on an `orders` message. Never declare a time inferred from Redis as business time.
+
+```rust
+use eventbus_contract::prelude::{EventBusError, Message};
+use eventbus_contract::redis::{RedisBackend, WatermillEventTimeCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    for stream in ["orders", "orders.dlq"] {
+        let codec = Arc::new(WatermillEventTimeCodec);
+        backend.set_stream_read_codec(stream, codec.clone());
+        backend.set_stream_write_codec(stream, codec);
+    }
+}
+
+fn prepare_order(msg: &mut Message) -> Result<(), EventBusError> {
+    // The producer has set msg.occurred_at to the original business time.
+    msg.kind = "order.created".into();
+    msg.headers.insert("name".into(), "main.OrderCreated".into());
+    msg.payload = br#"{"order_id":"order-42"}"#.to_vec().into();
+    WatermillEventTimeCodec::declare(msg)
+}
+```
+
+The project header `eventbus.occurred_at` carries an RFC 3339 timestamp with
+up to nine fractional digits. Use `WatermillEventTimeCodec::declared_time`
+to distinguish a valid declaration, a missing header and an invalid value.
+The latter two cases retain entry-time fallback. A conflicting declaration
+fails before XADD.
+
+The Go subscriber must use the same topic, JSON schema and CQRS name.
+Here the Go type is `OrderCreated` in package `main`. Set `name` to the exact
+result of the Go marshaler's `Name` method. Rust keeps `kind` separate.
+See the [Go handler and Redis round trip](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/).
+
 ## Features
 
 | Feature | Default | What it pulls in |
@@ -127,7 +167,7 @@ overrides so retries retain both representations.
 | `redis-watermill` | no | `eventbus-redis/watermill` for Go Watermill Redis Stream entries |
 | `tracing` | no | `tracing` instrumentation on hot paths |
 
-The outbox and integration crates remain workspace-only in 0.3.2.
+The outbox and integration crates remain workspace-only in 0.3.3.
 
 ## Workspace
 

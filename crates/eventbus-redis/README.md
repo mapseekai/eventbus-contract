@@ -9,7 +9,7 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.2", features = ["redis"] }
+eventbus-contract = { version = "0.3.3", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -43,7 +43,7 @@ For Watermill-produced streams, enable the feature and register the codec per st
 
 ```toml
 [dependencies]
-eventbus-redis = { version = "0.3.2", features = ["watermill"] }
+eventbus-redis = { version = "0.3.3", features = ["watermill"] }
 ```
 
 ```rust
@@ -149,7 +149,7 @@ header and the typed field. Check group and subscription overrides before
 switching writers. The standard `traceparent`, `tracestate` and `baggage`
 headers pass through unchanged. No `trace_uid` is inferred.
 
-## Explicit event time and Go CQRS (unreleased)
+## Explicit event time and Go CQRS (since 0.3.3)
 
 With `watermill` enabled, register `WatermillEventTimeCodec` for both reading
 and writing on each participating stream, including the dead-letter stream.
@@ -173,7 +173,7 @@ Check group and subscription overrides before switching writers.
 For Go CQRS, explicitly set `headers["name"]` to the name expected by the Go
 marshaler. Keep `kind` independent. Match the topic and payload schema too.
 See the [guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/)
-and [Go EventProcessor fixture](tests/watermill-go/cqrs.go) for a JSON round trip.
+and [Go EventProcessor fixture](https://github.com/mapseekai/eventbus-contract/blob/v0.3.3/crates/eventbus-redis/tests/watermill-go/cqrs.go) for a JSON round trip.
 
 ## Retry encoding
 

@@ -9,7 +9,7 @@ weight: 30
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.3", features = ["redis-watermill"] }
 ```
 
 这个 Feature 会启用 Redis 后端及 Watermill codec。迁移 facade crate 与 Feature 的背景见
@@ -98,10 +98,10 @@ Go 端可用 `middleware.SetCorrelationID` 设置，用 `middleware.MessageCorre
 
 `traceparent`、`tracestate`、`baggage` 沿用原有头透传，不从中推导 `trace_uid`。
 
-## 显式声明原始事件时间（尚未发布）
+## 显式声明原始事件时间（自 0.3.3 起）
 
-本节使用新增的 `WatermillEventTimeCodec`，需要包含它的源码版本，0.3.2 仍使用 Redis
-记录时间。启用 `redis-watermill` 后，在业务流和死信流的读写两端注册新编码器。它沿用
+从 0.3.2 升级不会自动改变时间语义。若要保留业务事件时间，请使用 `WatermillEventTimeCodec`。
+启用 `redis-watermill` 后，在业务流和死信流的读写两端注册新编码器。它沿用
 六字段和关联 ID 行为。下例同时演示如何给 Go CQRS 发送订单事件。
 
 ```rust
@@ -151,7 +151,7 @@ fn prepare_order(msg: &mut Message) -> Result<(), EventBusError> {
 
 ## 显式接入 Go CQRS
 
-仅设置 `name` 可使用 0.3.2 的 Watermill 编码器。Rust 的 `kind` 与 Go 的 `name`
+仅透传 `name` 也可以使用 0.3.2 的 Watermill 编码器。Rust 的 `kind` 与 Go 的 `name`
 独立。请与 Go 应用共同确定主题、事件名和负载格式，避免把业务类型当作 Go 类型名。
 
 1. 让 Go 的 `GenerateSubscribeTopic` 订阅 `orders`。示例类型在 Go 的 `main` 包中，
@@ -165,9 +165,40 @@ fn prepare_order(msg: &mut Message) -> Result<(), EventBusError> {
 4. 反向发送时用 Go Marshaler 生成 `name`，需要 Rust 业务类型时另设 `event_type`。
    Rust 从 `headers["name"]` 读取 CQRS 名称。只有 `name` 时，`kind` 仍沿用默认值。
 
-[Go 示例](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/watermill-go/cqrs.go)
+下面的 Go 片段使用 Watermill v1.5.3 的 `components/cqrs`，放在 `main` 包中。
+给 `EventProcessor` 配置 `cqrs.JSONMarshaler{}`、Redis 订阅器和上述主题，
+在启动 Router 前调用 `registerOrders` 并检查返回值。此示例假设订单流强制要求有效时间头。
+若混有历史消息，应另行处理时间缺失或格式错误，避免重复投递。
+
+```go
+type OrderCreated struct {
+    OrderID string `json:"order_id"`
+}
+
+func registerOrders(p *cqrs.EventProcessor) error {
+    return p.AddHandlers(cqrs.NewEventHandler("receive-order",
+        func(ctx context.Context, order *OrderCreated) error {
+            msg := cqrs.OriginalMessageFromCtx(ctx)
+            raw := msg.Metadata.Get("eventbus.occurred_at")
+            when, err := time.Parse(time.RFC3339Nano, raw)
+            if err != nil {
+                return err
+            }
+            log.Printf("order=%s occurred=%s", order.OrderID, when.UTC())
+            return nil
+        }))
+}
+```
+
+Go 反向发布时，先调用 `marshaler.Marshal(&receipt)` 并检查错误，再用
+`msg.Metadata.Set("event_type", "order.receipted")` 指定 Rust 业务类型。
+若知道回执发生时间，调用 `msg.Metadata.Set("eventbus.occurred_at", occurredAt.UTC().Format(time.RFC3339Nano))`。
+保留 Marshaler 写入的 `name`。测试中回执名称为 `main.Receipt`，
+Rust 端同时验证名称、业务类型、订单号和带偏移时间的 UTC 瞬间。
+
+[Go 示例](https://github.com/mapseekai/eventbus-contract/blob/v0.3.3/crates/eventbus-redis/tests/watermill-go/cqrs.go)
 使用真实 Redis 订阅、EventProcessor 和 JSON Handler，并向同一流发布回执。
-[配套 Rust 测试](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/connections.rs)
+[配套 Rust 测试](https://github.com/mapseekai/eventbus-contract/blob/v0.3.3/crates/eventbus-redis/tests/connections.rs)
 使用独立测试流。安装 Go 1.25+ 后，可指定一次性 Redis 实例运行：
 
 ```sh

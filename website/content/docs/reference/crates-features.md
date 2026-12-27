@@ -4,12 +4,12 @@ weight: 10
 ---
 
 0.3.x 是六个 workspace crate 的边界；其中只有 core、memory、Redis 和 facade 发布。
-精确的公开成员、签名和 feature 元数据请查看已固定到 0.3.2 的 docs.rs API：
+精确的公开成员、签名和 feature 元数据请查看已固定到 0.3.3 的 docs.rs API：
 
-- [eventbus-contract 0.3.2](https://docs.rs/eventbus-contract/0.3.2/eventbus_contract/)
-- [eventbus-core 0.3.2](https://docs.rs/eventbus-core/0.3.2/eventbus_core/)
-- [eventbus-memory 0.3.2](https://docs.rs/eventbus-memory/0.3.2/eventbus_memory/)
-- [eventbus-redis 0.3.2](https://docs.rs/eventbus-redis/0.3.2/eventbus_redis/)
+- [eventbus-contract 0.3.3](https://docs.rs/eventbus-contract/0.3.3/eventbus_contract/)
+- [eventbus-core 0.3.3](https://docs.rs/eventbus-core/0.3.3/eventbus_core/)
+- [eventbus-memory 0.3.3](https://docs.rs/eventbus-memory/0.3.3/eventbus_memory/)
+- [eventbus-redis 0.3.3](https://docs.rs/eventbus-redis/0.3.3/eventbus_redis/)
 
 | 包 | 作用 | 0.3.x 发布状态 |
 |---|---|:---:|
@@ -26,8 +26,8 @@ weight: 10
 |---|:---:|---|
 | `memory` | 是 | 进程内后端，适合测试与本地开发。 |
 | `redis` | 否 | Redis Streams 后端。 |
-| `redis-watermill` | 否 | 启用 Redis，并支持 Watermill 读写与按流选用的 `WatermillMetadataCodec`、`WatermillCorrelationCodec`。 |
+| `redis-watermill` | 否 | 启用 Redis，并支持 Watermill 读写与按流选用的 `WatermillMetadataCodec`、`WatermillCorrelationCodec`、`WatermillEventTimeCodec`。 |
 | `tracing` | 否 | 为 hot path 启用 `tracing` instrumentation。 |
 
-0.3.2 中的 outbox 和 integration 仅限工作区使用。从 0.2 升级请阅读
+0.3.3 中的 outbox 和 integration 仅限工作区使用。从 0.2 升级请阅读
 [`MIGRATION-0.3.md`](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md)。
