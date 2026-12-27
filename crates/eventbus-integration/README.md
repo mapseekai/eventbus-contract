@@ -1,9 +1,8 @@
 # eventbus-integration
 
-[![Crates.io](https://img.shields.io/crates/v/eventbus-integration.svg)](https://crates.io/crates/eventbus-integration)
-[![Docs.rs](https://docs.rs/eventbus-integration/badge.svg)](https://docs.rs/eventbus-integration)
-
 Thin DDD integration-event surface atop [eventbus-core](https://crates.io/crates/eventbus-core).
+
+This crate is **workspace-only in 0.2.x**: it is not published to crates.io or exposed through a facade feature. Applications provide the implementations of these traits.
 
 Provides three trait abstractions for translating domain integration events into bus messages:
 
@@ -13,23 +12,17 @@ Provides three trait abstractions for translating domain integration events into
 | `MessageFactory` | Build a `Message` from an `IntegrationEvent` |
 | `EventPublisher` | Publish one or many integration events |
 
-## Use via the facade
+## Use from a local checkout
+
+Add a path dependency to the crate directory. Adjust the path relative to the consuming package's `Cargo.toml`:
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2", features = ["integration"] }
+eventbus-integration = { path = "../eventbus-contract/crates/eventbus-integration" }
 ```
 
 ```rust
-use eventbus_contract::integration::{IntegrationEvent, MessageFactory, EventPublisher};
-```
-
-Or directly:
-
-```toml
-[dependencies]
-eventbus-core = "0.2"
-eventbus-integration = "0.2"
+use eventbus_integration::{IntegrationEvent, MessageFactory, EventPublisher};
 ```
 
 ## Implementing an event

@@ -76,6 +76,19 @@ backend.set_auto_detect_read_stream("mapset.mixed");
 
 Auto-detect is read-only. It tries matching codecs in order and can continue to later codecs if an earlier matching codec fails to decode. Writes still use the stream write codec, defaulting to the eventbus JSON `"message"` field.
 
+## Field sizes and timeouts
+
+Publish and retry check the encoded field values before `XADD`. Each value and
+the sum of all values must fit within 8 MiB. This includes metadata, headers,
+JSON framing and base64 expansion. Reads and reclaims isolate malformed entries,
+including non-UTF-8 field names, so other entries in the batch can be delivered.
+
+The backend rejects read and reclaim durations that exceed Redis' signed 64-bit
+millisecond range. Reads also require a representable runtime deadline.
+A direct `RedisBackend::read_new` with a zero timeout is nonblocking. In contrast,
+`StreamBusOptions` normalizes a zero block timeout to its default. A positive sub-millisecond blocking read
+uses `BLOCK 1` to avoid waiting indefinitely.
+
 ## Connection / TLS / auth
 
 `RedisBackend::from_client(client).await` and `stream_bus_from_client(client, options).await`

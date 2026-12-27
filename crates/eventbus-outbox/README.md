@@ -1,11 +1,8 @@
 # eventbus-outbox
 
-[![Crates.io](https://img.shields.io/crates/v/eventbus-outbox.svg)](https://crates.io/crates/eventbus-outbox)
-[![Docs.rs](https://docs.rs/eventbus-outbox/badge.svg)](https://docs.rs/eventbus-outbox)
-
 Transactional outbox + dispatcher + dead-letter + idempotency trait surface for the [eventbus-contract](https://crates.io/crates/eventbus-contract) workspace.
 
-The crate provides the **trait surface** for implementing the outbox pattern on top of a database, plus a dispatcher that drives the relay loop. The traits depend only on `eventbus-core` types — no impls are bundled.
+This crate is **workspace-only in 0.2.x**: it is not published to crates.io or exposed through a facade feature. It provides contracts for database-backed outboxes and relay workers. The traits depend only on `eventbus-core` types; no implementations are bundled.
 
 ## What's in the crate
 
@@ -17,25 +14,20 @@ The crate provides the **trait surface** for implementing the outbox pattern on 
 | `IdempotencyStore` / `IdempotencyClaimStore` | Cross-cutting dedup + lease-based claim |
 | `Dispatcher` / `Notifier` / `Listener` | Outbox-relay worker traits |
 
-Records: `AppendRequest`, `OutboxMessageRecord`, `DeadLetterMessageRecord`, `ConsumerMessageRecord`, `IdempotencyClaim`, `TransitionInput`. Helper enums: `OutboxStatus`, `DeadLetterDecision`, `DeadLetterPolicy`, `DeadLetterReason`.
+Records: `AppendRequest`, `OutboxMessageRecord`, `DeadLetterMessageRecord`, `ConsumerMessageRecord`, `IdempotencyClaim`, `TransitionInput`. Helper types: `OutboxStatus`, `DeadLetterDecision`, `DeadLetterPolicy`, `DeadLetterReason`.
 
-## Use via the facade
+## Use from a local checkout
+
+Add a path dependency to the crate directory. Adjust the path relative to the consuming package's `Cargo.toml`:
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2", features = ["outbox"] }
+eventbus-core = { path = "../eventbus-contract/crates/eventbus-core" }
+eventbus-outbox = { path = "../eventbus-contract/crates/eventbus-outbox" }
 ```
 
 ```rust
-use eventbus_contract::outbox::{OutboxStore, OutboxStatus, AppendRequest};
-```
-
-Or directly:
-
-```toml
-[dependencies]
-eventbus-core = "0.2"
-eventbus-outbox = "0.2"
+use eventbus_outbox::{OutboxStore, OutboxStatus, AppendRequest};
 ```
 
 ## Implementing a backend
