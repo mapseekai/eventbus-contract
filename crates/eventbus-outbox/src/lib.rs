@@ -9,7 +9,7 @@
 //! - [`DeadLetterStore`] / [`DeadLetterPolicy`] — exhausted-retry routing.
 //! - [`Dispatcher`] / [`Notifier`] / [`Listener`] — outbox-relay worker traits.
 //!
-//! Workspace-only in 0.2.x: this crate is not published to crates.io or
+//! Workspace-only in 0.3.x: this crate is not published to crates.io or
 //! re-exported by the facade. Use a path dependency to its directory in a
 //! local checkout and import these traits from `eventbus_outbox`.
 

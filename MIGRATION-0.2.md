@@ -1,5 +1,7 @@
 # Migrating from `eventbus-contract` 0.1 to `eventbus-contract` 0.2
 
+For the next upgrade, see [Migrating to 0.3](./MIGRATION-0.3.md).
+
 ## Runtime and async-contract fixes (unreleased)
 
 - Existing Redis connection constructors remain source compatible and now poll
@@ -55,8 +57,8 @@ The single `eventbus-contract` crate is now a workspace:
 | `eventbus-core` | Object-safe traits + value types + the `StreamBus` |
 | `eventbus-memory` | In-process backend, default-on under the facade |
 | `eventbus-redis` | Redis Streams backend |
-| `eventbus-outbox` | Transactional outbox + dispatcher helpers (workspace-only in 0.2.0; awaiting reference impl, returns in 0.3.0) |
-| `eventbus-integration` | DDD integration-event surface (workspace-only in 0.2.0; returns in 0.3.0) |
+| `eventbus-outbox` | Transactional outbox + dispatcher helpers (workspace-only in 0.2.0 and 0.3.0) |
+| `eventbus-integration` | DDD integration-event surface (workspace-only in 0.2.0 and 0.3.0) |
 | `eventbus-contract` | Facade — re-exports the above behind feature flags |
 
 ## Handler signature

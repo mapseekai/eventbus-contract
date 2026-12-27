@@ -9,7 +9,7 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2.5", features = ["redis"] }
+eventbus-contract = { version = "0.3.0", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -43,7 +43,7 @@ For Watermill-produced streams, enable the feature and register the codec per st
 
 ```toml
 [dependencies]
-eventbus-redis = { version = "0.2", features = ["watermill"] }
+eventbus-redis = { version = "0.3.0", features = ["watermill"] }
 ```
 
 ```rust

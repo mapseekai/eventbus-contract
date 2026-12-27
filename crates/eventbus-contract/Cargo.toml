@@ -15,15 +15,12 @@ memory = ["dep:eventbus-memory"]
 redis = ["dep:eventbus-redis"]
 redis-watermill = ["redis", "eventbus-redis/watermill"]
 tracing = ["eventbus-core/tracing"]
-# `outbox` and `integration` are workspace-only in 0.2.0 — the trait crates
-# are not yet published to crates.io because they have no reference impl.
-# They will return as features in 0.3.0 alongside a concrete impl crate
-# (e.g. `eventbus-postgres-outbox`).
+# Outbox and integration remain workspace-only.
 
 [dependencies]
-eventbus-core = { path = "../eventbus-core", version = "0.2.5" }
-eventbus-memory = { path = "../eventbus-memory", version = "0.2.5", optional = true }
-eventbus-redis = { path = "../eventbus-redis", version = "0.2.5", optional = true }
+eventbus-core = { path = "../eventbus-core", version = "0.3.0" }
+eventbus-memory = { path = "../eventbus-memory", version = "0.3.0", optional = true }
+eventbus-redis = { path = "../eventbus-redis", version = "0.3.0", optional = true }
 
 [dev-dependencies]
 bytes.workspace = true

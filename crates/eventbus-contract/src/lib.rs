@@ -11,21 +11,26 @@
 //!   Redis Stream entry decoding for streams that opt in.
 //! - `tracing`: enables `tracing` instrumentation on hot paths.
 //!
-//! In 0.2.x, `eventbus-outbox` and `eventbus-integration` are workspace-only
+//! In 0.3.x, `eventbus-outbox` and `eventbus-integration` are workspace-only
 //! trait crates. Use path dependencies for them in a local checkout.
+//!
+//! [Upgrading from 0.2](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md)
+//!
+//! AtMostOnce subscriptions require AutoOnReceive and zero retries.
+//! Use a dedicated group and a separate dead-letter topic if configured.
 //!
 //! Recommended setup:
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.2", features = ["redis"] }
+//! eventbus-contract = { version = "0.3.0", features = ["redis"] }
 //! ```
 //!
 //! Enable Watermill Redis stream compatibility only when needed:
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.2", features = ["redis-watermill"] }
+//! eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
 //! ```
 //!
 //! See [`MIGRATION-0.2.md`](https://github.com/zwishing/eventbus-contract/blob/main/MIGRATION-0.2.md)

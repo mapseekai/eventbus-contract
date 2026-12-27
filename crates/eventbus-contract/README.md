@@ -5,7 +5,13 @@
 
 This facade re-exports the object-safe Rust event bus traits from [`eventbus-core`](https://crates.io/crates/eventbus-core). It includes an in-process backend by default. Enable `redis` for Redis Streams.
 
-The outbox and integration-event traits are available as workspace path dependencies in 0.2.x.
+The outbox and integration-event traits are available as workspace path dependencies in 0.3.x.
+
+## Upgrading from 0.2
+
+`AtMostOnce` requires `AutoOnReceive`, zero retries and a separate dead-letter
+topic if configured. Review pending entries before switching consumers.
+See the [0.3 migration guide](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md).
 
 ## Quickstart
 
@@ -14,7 +20,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.2.5"
+eventbus-contract = "0.3.0"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -59,7 +65,7 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.2.5", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.0", features = ["redis-watermill"] }
 ```
 
 ## Features
@@ -71,20 +77,17 @@ eventbus-contract = { version = "0.2.5", features = ["redis-watermill"] }
 | `redis-watermill` | no | `eventbus-redis/watermill` for Go Watermill Redis Stream entries |
 | `tracing` | no | `tracing` instrumentation on hot paths |
 
-`outbox` and `integration` features are reserved for 0.3.0 — those trait
-crates live in the workspace today but are not yet published to crates.io
-because there is no reference implementation. They will return as features
-alongside a concrete impl crate (e.g. `eventbus-postgres-outbox`).
+The outbox and integration crates remain workspace-only in 0.3.0.
 
 ## Workspace
 
-| Crate | Purpose | Published in 0.2.x |
+| Crate | Purpose | Published in 0.3.x |
 |---|---|:---:|
 | [`eventbus-core`](https://crates.io/crates/eventbus-core) | Contract traits + value types + generic `StreamBus` | ✅ |
 | [`eventbus-memory`](https://crates.io/crates/eventbus-memory) | In-process `StreamBackend` | ✅ |
 | [`eventbus-redis`](https://crates.io/crates/eventbus-redis) | Redis Streams `StreamBackend` + JSON/Watermill stream codecs | ✅ |
-| `eventbus-outbox` | Outbox + dispatcher traits | 🛑 0.3.0 (awaiting reference impl) |
-| `eventbus-integration` | DDD integration-event surface | 🛑 0.3.0 (awaiting reference impl) |
+| `eventbus-outbox` | Outbox + dispatcher traits | Workspace only |
+| `eventbus-integration` | DDD integration-event surface | Workspace only |
 | `eventbus-contract` (this crate) | Facade re-exporting the published crates | ✅ |
 
 ## Migrating from 0.1

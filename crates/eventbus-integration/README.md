@@ -2,7 +2,7 @@
 
 Thin DDD integration-event surface atop [eventbus-core](https://crates.io/crates/eventbus-core).
 
-This crate is **workspace-only in 0.2.x**: it is not published to crates.io or exposed through a facade feature. Applications provide the implementations of these traits.
+This crate is **workspace-only in 0.3.x**: it is not published to crates.io or exposed through a facade feature. Applications provide the implementations of these traits.
 
 Provides three trait abstractions for translating domain integration events into bus messages:
 

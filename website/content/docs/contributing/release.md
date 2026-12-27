@@ -5,11 +5,11 @@ weight: 40
 
 发布由 [`.github/workflows/publish.yml`](https://github.com/mapseekai/eventbus-contract/blob/main/.github/workflows/publish.yml)
 在 GitHub Release 发布后触发。工作流 checkout 对应 tag，并要求 release tag 与 workspace version 严格相等：
-例如版本 `0.2.1` 必须使用 `v0.2.1`。
+例如版本 `0.3.0` 必须使用 `v0.3.0`。
 
 ## 发布清单
 
-1. 更新并审核 [`CHANGELOG.md`](https://github.com/mapseekai/eventbus-contract/blob/main/CHANGELOG.md)，破坏性变更同时更新 [`MIGRATION-0.2.md`](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.2.md)。
+1. 更新并审核 [`CHANGELOG.md`](https://github.com/mapseekai/eventbus-contract/blob/main/CHANGELOG.md)，破坏性变更同时更新 [`MIGRATION-0.3.md`](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md)。
 2. 在 tag 对应提交上运行 workspace 测试和 Redis Watermill feature 测试。
 3. 确认 crates.io token 可用；工作流先 dry-run 再真正发布。
 4. 按内部 path dependency 顺序发布：`eventbus-core` → `eventbus-memory` → `eventbus-redis` → `eventbus-contract`。

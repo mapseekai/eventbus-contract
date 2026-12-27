@@ -1,10 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-27
+
+Upgrading from 0.2? Read the [migration guide](./MIGRATION-0.3.md) before restarting consumers.
 
 - Isolate unwinding handler panics, notify the observer once per panic and report the first delivery failure on close.
 - Encode Redis retries for the active reader. Reject incompatible explicit stream writers before publishing.
-- **Migration required for AtMostOnce.** Use AutoOnReceive, zero retries and a separate dead-letter topic if configured. Use a dedicated consumer group. The bus no longer reclaims pending entries for this guarantee.
+- **Migration required for AtMostOnce.** Use AutoOnReceive, zero retries and a separate dead-letter topic if configured. Use a dedicated consumer group. A failed pre-ACK skips the handler. Explicit retry returns a validation error. The bus no longer reclaims pending entries for this guarantee.
 
 ## 0.2.5 - 2026-12-27
 
