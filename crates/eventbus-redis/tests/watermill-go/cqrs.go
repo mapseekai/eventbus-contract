@@ -21,13 +21,27 @@ type Receipt struct {
 
 const eventTime = "eventbus.occurred_at"
 
-func cqrsRoundtrip(ctx context.Context, opts *redis.Options, stream string) {
+func cqrsRoundtrip(ctx context.Context, opts *redis.Options, stream string, custom bool) {
 	router, err := message.NewRouter(message.RouterConfig{}, nil)
 	check(err)
 	marshaler := cqrs.JSONMarshaler{}
+	// Exercise both processor policies independently of the Redis delivery check.
+	ackUnknown := custom
+	if custom {
+		marshaler.GenerateName = func(v any) string {
+			switch v.(type) {
+			case *OrderCreated:
+				return "sales.created.v2"
+			case *Receipt:
+				return "sales.receipt.v2"
+			default:
+				panic("unexpected CQRS type")
+			}
+		}
+	}
 	processor, err := cqrs.NewEventProcessorWithConfig(router, cqrs.EventProcessorConfig{
 		Marshaler:         marshaler,
-		AckOnUnknownEvent: false,
+		AckOnUnknownEvent: ackUnknown,
 		GenerateSubscribeTopic: func(cqrs.EventProcessorGenerateSubscribeTopicParams) (string, error) {
 			return stream, nil
 		},
@@ -46,7 +60,7 @@ func cqrsRoundtrip(ctx context.Context, opts *redis.Options, stream string) {
 		instant, err := time.Parse(time.RFC3339Nano, msg.Metadata.Get(eventTime))
 		check(err)
 		if !instant.Equal(time.Date(2024, 1, 2, 3, 4, 5, 123456789, time.UTC)) ||
-			marshaler.NameFromMessage(msg) != "main.OrderCreated" ||
+			marshaler.NameFromMessage(msg) != marshaler.Name(&OrderCreated{}) ||
 			msg.Metadata.Get("event_type") != "order.created" ||
 			msg.Metadata.Get("correlation_id") != "request-7" ||
 			order.OrderID != "order-42" {
@@ -58,10 +72,16 @@ func cqrsRoundtrip(ctx context.Context, opts *redis.Options, stream string) {
 
 	// Exercise the processor's own unknown-event policy without leaving a
 	// deliberately unprocessable entry in the Redis consumer group.
-	wrong := message.NewMessage("unknown", []byte(`{"order_id":"order-42"}`))
-	wrong.Metadata.Set("name", "order.created")
-	if _, err := router.Handlers()["receive-order"](wrong); err == nil {
-		log.Fatal("processor accepted event_type in place of the CQRS name")
+	for _, name := range []string{"", "order.created", "sales.created.v1"} {
+		wrong := message.NewMessage("unknown", []byte(`{"order_id":"order-42"}`))
+		wrong.Metadata.Set("event_type", "order.created")
+		if name != "" {
+			wrong.Metadata.Set("name", name)
+		}
+		_, err := router.Handlers()["receive-order"](wrong)
+		if (err == nil) != ackUnknown || len(handled) != 0 {
+			log.Fatalf("unexpected handling of name %q (AckOnUnknownEvent=%t): %v", name, ackUnknown, err)
+		}
 	}
 
 	done := make(chan error, 1)

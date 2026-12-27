@@ -196,13 +196,30 @@ Go 反向发布时，先调用 `marshaler.Marshal(&receipt)` 并检查错误，�
 保留 Marshaler 写入的 `name`。测试中回执名称为 `main.Receipt`，
 Rust 端同时验证名称、业务类型、订单号和带偏移时间的 UTC 瞬间。
 
-[Go 示例](https://github.com/mapseekai/eventbus-contract/blob/v0.3.3/crates/eventbus-redis/tests/watermill-go/cqrs.go)
+### 自定义事件名与兼容性验证
+
+如果 Go 端配置了 `JSONMarshaler.GenerateName`，发布端和处理器应使用相同的命名规则。
+例如，订单和回执仍使用前面的 JSON 结构，双方可以约定下面的名称。
+
+| 方向 | Rust `kind` / `event_type` | 默认 Go `name` | 自定义 Go `name` |
+| --- | --- | --- | --- |
+| Rust → Go | `order.created` | `main.OrderCreated` | `sales.created.v2` |
+| Go → Rust | `order.receipted` | `main.Receipt` | `sales.receipt.v2` |
+
+Rust 发送时把示例中的 `main.OrderCreated` 替换为 `sales.created.v2`。收到回执后，
+分别检查 `headers["name"]` 和 `kind`。如果订阅主题也从事件名生成，切换前要同时检查
+新旧主题和存量消息。名称缺失或不匹配时，处理器在 `AckOnUnknownEvent=false` 下返回错误，
+在 `true` 下忽略该事件并返回成功。两种情况都不会执行目标 Handler。这个开关与命名策略独立。
+
+[Go 示例](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/watermill-go/cqrs.go)
 使用真实 Redis 订阅、EventProcessor 和 JSON Handler，并向同一流发布回执。
-[配套 Rust 测试](https://github.com/mapseekai/eventbus-contract/blob/v0.3.3/crates/eventbus-redis/tests/connections.rs)
-使用独立测试流。安装 Go 1.25+ 后，可指定一次性 Redis 实例运行：
+[配套 Rust 测试](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/tests/connections.rs)
+使用独立测试流。安装 Go 1.25+ 后，在仓库 main 分支指定一次性 Redis 实例运行以下测试。
+第一条覆盖默认和自定义命名，第二条由 Go 写入消息，Rust 重试一次并转入死信，再由 Go 读取两个流。
 
 ```sh
-EVENTBUS_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p eventbus-redis --all-features --test connections watermill_event_time_go_cqrs_roundtrip -- --ignored
+EVENTBUS_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p eventbus-redis --all-features --test connections go_cqrs_roundtrip -- --ignored
+EVENTBUS_REDIS_URL=redis://127.0.0.1:6379/ cargo test -p eventbus-redis --all-features --test connections watermill_go_time_headers_survive_retry_and_dead_letter -- --ignored
 ```
 
 ## 自动识别只用于读取
@@ -225,3 +242,7 @@ Watermill entry 都能读取、字段映射符合业务约束，并验证失败 
 
 手动模式下重试发布失败会保留原记录。预确认过的记录无法撤销确认。多个消费组共用一个流时，
 请验证每组都能读取重试格式。
+
+使用内置 Watermill 编码器时，检查每次写入和死信中的 `name` 与 `event_type`。
+带偏移的有效时间声明应保留原文，缺失的时间头应继续缺失，非法头应原样转发以供排查。
+自定义编码器还应单独验证这些字段。重试试解码不会逐个比较所有自定义头。
