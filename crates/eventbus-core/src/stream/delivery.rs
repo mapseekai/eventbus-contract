@@ -156,7 +156,12 @@ impl<B: StreamBackend> DeliveryControl for StreamDelivery<B> {
                     .insert(HEADER_RETRY_REASON.to_string(), reason_str);
 
                 self.backend
-                    .publish(self.config.topic().as_str(), retried)
+                    .publish_retry(
+                        self.config.topic().as_str(),
+                        self.config.consumer_group().as_str(),
+                        self.config.consumer_name().as_str(),
+                        retried,
+                    )
                     .await?;
             }
             self.mark_acked().await

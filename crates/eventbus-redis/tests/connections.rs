@@ -791,3 +791,216 @@ async fn regression_duration_bounds_fail_before_delivery_side_effects() {
         .await
         .unwrap();
 }
+
+#[cfg(feature = "watermill")]
+struct PrefixedJson;
+
+#[cfg(feature = "watermill")]
+impl eventbus_core::Codec for PrefixedJson {
+    fn name(&self) -> &str {
+        "custom-json"
+    }
+
+    fn encode(&self, message: &Message) -> Result<Vec<u8>, EventBusError> {
+        let mut encoded = b"custom:".to_vec();
+        encoded.extend(eventbus_redis::JsonCodec.encode(message)?);
+        Ok(encoded)
+    }
+
+    fn decode(&self, bytes: &[u8]) -> Result<Message, EventBusError> {
+        let json = bytes
+            .strip_prefix(b"custom:")
+            .ok_or_else(|| EventBusError::Serialization("missing custom prefix".into()))?;
+        eventbus_redis::JsonCodec.decode(json)
+    }
+}
+
+#[cfg(feature = "watermill")]
+struct RetryOnce {
+    calls: AtomicU64,
+    outcomes: tokio::sync::mpsc::UnboundedSender<Result<(), String>>,
+}
+
+#[cfg(feature = "watermill")]
+impl Handler for RetryOnce {
+    fn handle(
+        &self,
+        delivery: Box<dyn DeliveryHandle>,
+    ) -> BoxFuture<'_, Result<(), EventBusError>> {
+        Box::pin(async move {
+            let result = if self.calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                delivery
+                    .retry(Box::new(std::io::Error::other("retry probe")))
+                    .await
+            } else {
+                assert_eq!(
+                    delivery.message().headers[eventbus_core::HEADER_RETRY_ATTEMPT],
+                    "1"
+                );
+                assert_eq!(
+                    delivery.message().headers[eventbus_core::HEADER_RETRY_REASON],
+                    "retry probe"
+                );
+                delivery.ack().await
+            };
+            self.outcomes
+                .send(result.map_err(|error| error.to_string()))
+                .unwrap();
+            Ok(())
+        })
+    }
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn regression_watermill_retry_preserves_independent_publish_writers() {
+    use eventbus_core::Codec;
+    use eventbus_redis::{
+        EncodeContext, EnvelopeStreamCodec, RedisStreamCodec, WatermillStreamCodec,
+    };
+
+    // Cover the default fallback, constructor-provided custom fallback, and
+    // explicit incompatible/compatible stream writers through Delivery::retry.
+    for writer_mode in [
+        "default",
+        "custom-fallback",
+        "custom-stream",
+        "watermill-stream",
+    ] {
+        let client = client();
+        let backend = if writer_mode == "custom-fallback" {
+            RedisBackend::with_codec(
+                client.get_multiplexed_async_connection().await.unwrap(),
+                Arc::new(PrefixedJson),
+            )
+            .with_read_client(client.clone())
+        } else {
+            RedisBackend::from_client(client.clone()).await.unwrap()
+        };
+        let backend = Arc::new(backend);
+        let stream = stream();
+        backend.set_watermill_read_stream(&stream);
+        if writer_mode == "custom-stream" {
+            backend.set_stream_write_codec(
+                &stream,
+                Arc::new(EnvelopeStreamCodec::from_core_codec(Arc::new(PrefixedJson))),
+            );
+        } else if writer_mode == "watermill-stream" {
+            backend.set_stream_write_codec(&stream, Arc::new(WatermillStreamCodec));
+        }
+        let bus = StreamBus::new(
+            Arc::clone(&backend),
+            StreamBusOptions::new()
+                .with_block_timeout(Duration::from_millis(10))
+                .with_claim_idle_timeout(Duration::from_secs(60)),
+        )
+        .unwrap();
+        let config = SubscriptionConfig::builder(
+            Topic::new(&stream).unwrap(),
+            ConsumerGroup::new("group").unwrap(),
+        )
+        .consumer_name(ConsumerName::new("worker").unwrap())
+        .ack_mode(eventbus_core::AckMode::Manual)
+        .max_in_flight(1)
+        .max_retry(1)
+        .retry_backoff(Duration::from_millis(1))
+        .build()
+        .unwrap();
+        let (outcomes, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let sub = bus
+            .subscribe(
+                config,
+                RetryOnce {
+                    calls: AtomicU64::new(0),
+                    outcomes,
+                },
+            )
+            .await
+            .unwrap();
+        let original = message(&stream);
+        let mut conn = client.get_multiplexed_async_connection().await.unwrap();
+        let mut add = redis::cmd("XADD");
+        add.arg(&stream).arg("*");
+        for (key, value) in WatermillStreamCodec
+            .encode_fields(EncodeContext { stream: &stream }, &original)
+            .unwrap()
+        {
+            add.arg(key).arg(value);
+        }
+        let original_id: String = add.query_async(&mut conn).await.unwrap();
+        let first = timeout(Duration::from_secs(3), received.recv())
+            .await
+            .expect(writer_mode)
+            .unwrap();
+        let incompatible = writer_mode == "custom-stream";
+        if incompatible {
+            assert!(first.unwrap_err().contains("incompatible"));
+        } else {
+            first.unwrap();
+            timeout(Duration::from_secs(3), received.recv())
+                .await
+                .expect(writer_mode)
+                .unwrap()
+                .unwrap();
+        }
+        sub.close().await.unwrap();
+        let entries: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
+            .arg(&stream)
+            .arg("-")
+            .arg("+")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert_eq!(
+            entries.ids.len(),
+            if incompatible { 1 } else { 2 },
+            "{writer_mode}"
+        );
+        assert!(entries
+            .ids
+            .iter()
+            .all(|entry| entry.map.contains_key("_watermill_message_uuid")));
+        let pending: redis::Value = redis::cmd("XPENDING")
+            .arg(&stream)
+            .arg("group")
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        assert!(
+            matches!(pending, redis::Value::Array(items) if items.first() == Some(&redis::Value::Int(i64::from(incompatible))))
+        );
+        if incompatible {
+            backend.ack(&stream, "group", &original_id).await.unwrap();
+        }
+
+        let published = backend.publish(&stream, original.clone()).await.unwrap();
+        let entry: redis::streams::StreamRangeReply = redis::cmd("XRANGE")
+            .arg(&stream)
+            .arg(&published)
+            .arg(&published)
+            .query_async(&mut conn)
+            .await
+            .unwrap();
+        if writer_mode == "watermill-stream" {
+            assert!(entry.ids[0].map.contains_key("_watermill_message_uuid"));
+        } else {
+            let expected = if writer_mode.starts_with("custom") {
+                PrefixedJson.encode(&original).unwrap()
+            } else {
+                eventbus_redis::JsonCodec.encode(&original).unwrap()
+            };
+            assert_eq!(
+                entry.ids[0].map["message"],
+                redis::Value::BulkString(expected),
+                "{writer_mode}"
+            );
+        }
+        redis::cmd("DEL")
+            .arg(&stream)
+            .arg(metadata_key(&stream, "group"))
+            .query_async::<usize>(&mut conn)
+            .await
+            .unwrap();
+    }
+}

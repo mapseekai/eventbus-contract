@@ -76,6 +76,17 @@ backend.set_auto_detect_read_stream("mapset.mixed");
 
 Auto-detect is read-only. It tries matching codecs in order and can continue to later codecs if an earlier matching codec fails to decode. Writes still use the stream write codec, defaulting to the eventbus JSON `"message"` field.
 
+## Retry encoding
+
+Retries use the active subscription, group or stream reader. For distinct
+codecs the backend checks the encoded fields with that reader before XADD,
+including the message ID, payload and retry headers. An incompatible explicit
+stream writer fails the retry. If the default writer fails or produces an
+incompatible entry, the backend tries the reader's own encoder for this entry
+only. Read-only codecs cannot supply that fallback. Ordinary publishing and
+codec registrations are unchanged. Use compatible readers across groups that
+share a stream. A failed retry cannot undo an AutoOnReceive ACK.
+
 ## Field sizes and timeouts
 
 Publish and retry check the encoded field values before `XADD`. Each value and

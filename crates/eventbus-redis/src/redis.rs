@@ -231,6 +231,71 @@ impl CodecRegistry {
             .unwrap_or_else(|| Arc::clone(&self.default_write))
     }
 
+    fn retry_fields(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        message: &Message,
+    ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
+        let (writer, explicit_writer) = match self.stream_write.get(stream) {
+            Some(codec) => (Arc::clone(codec.value()), true),
+            None => (Arc::clone(&self.default_write), false),
+        };
+        let reader = self.read_codec(stream, group, consumer);
+        let encoded = writer.encode_fields(EncodeContext { stream }, message);
+        // Identical instances already share the encoding contract. Codec names
+        // alone do not prove compatibility, so distinct instances are checked.
+        if Arc::ptr_eq(&reader, &writer) {
+            return encoded;
+        }
+
+        // Field names alone cannot distinguish e.g. two envelope serializers.
+        // Probe the actual reader without changing its registration.
+        let compatible = |fields: &[(String, Vec<u8>)]| {
+            if validate_encoded_fields(fields).is_err() {
+                return false;
+            }
+            let map = fields.iter().cloned().collect();
+            reader.can_decode(&map)
+                && reader
+                    .decode_fields(
+                        DecodeContext {
+                            stream,
+                            redis_id: "0-0",
+                        },
+                        &map,
+                    )
+                    .is_ok_and(|decoded| {
+                        decoded.uid == message.uid
+                            && decoded.payload == message.payload
+                            && [
+                                eventbus_core::HEADER_RETRY_ATTEMPT,
+                                eventbus_core::HEADER_RETRY_REASON,
+                            ]
+                            .iter()
+                            .all(|key| decoded.headers.get(*key) == message.headers.get(*key))
+                    })
+        };
+        match encoded {
+            Ok(fields) if compatible(&fields) => return Ok(fields),
+            Err(error) if explicit_writer => return Err(error),
+            _ => {}
+        }
+        if !explicit_writer {
+            let fallback = reader.encode_fields(EncodeContext { stream }, message)?;
+            validate_encoded_fields(&fallback)?;
+            if compatible(&fallback) {
+                return Ok(fallback);
+            }
+        }
+        Err(EventBusError::Validation(format!(
+            "retry writer '{}' is incompatible with reader '{}' for stream {stream}",
+            writer.name(),
+            reader.name()
+        )))
+    }
+
     fn set_stream_read_codec(&self, stream: &str, codec: Arc<dyn RedisStreamCodec>) {
         self.stream_read.insert(stream.to_string(), codec);
     }
@@ -272,6 +337,27 @@ pub struct RedisBackend {
 }
 
 impl RedisBackend {
+    async fn publish_fields(
+        &self,
+        stream: &str,
+        fields: Vec<(String, Vec<u8>)>,
+    ) -> Result<String, EventBusError> {
+        validate_encoded_fields(&fields)?;
+
+        let mut conn = self.conn.clone();
+        let mut cmd = redis::cmd("XADD");
+        cmd.arg(stream).arg("*");
+        for (field, bytes) in fields {
+            cmd.arg(field).arg(bytes);
+        }
+        let id: String = cmd
+            .query_async(&mut conn)
+            .await
+            .map_err(|e| EventBusError::source(format!("xadd to {stream}"), e))?;
+
+        Ok(id)
+    }
+
     /// Construct a backend using the default [`JsonCodec`] wire format.
     ///
     /// A connection clone shares its socket, so this constructor uses
@@ -559,20 +645,20 @@ impl StreamBackend for RedisBackend {
     async fn publish(&self, stream: &str, message: Message) -> Result<String, EventBusError> {
         let codec = self.registry.write_codec(stream);
         let fields = codec.encode_fields(EncodeContext { stream }, &message)?;
-        validate_encoded_fields(&fields)?;
+        self.publish_fields(stream, fields).await
+    }
 
-        let mut conn = self.conn.clone();
-        let mut cmd = redis::cmd("XADD");
-        cmd.arg(stream).arg("*");
-        for (field, bytes) in fields {
-            cmd.arg(field).arg(bytes);
-        }
-        let id: String = cmd
-            .query_async(&mut conn)
-            .await
-            .map_err(|e| EventBusError::source(format!("xadd to {stream}"), e))?;
-
-        Ok(id)
+    async fn publish_retry(
+        &self,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        message: Message,
+    ) -> Result<String, EventBusError> {
+        let fields = self
+            .registry
+            .retry_fields(stream, group, consumer, &message)?;
+        self.publish_fields(stream, fields).await
     }
 
     async fn reclaim_idle(
@@ -1596,6 +1682,136 @@ mod tests {
 
         assert_eq!(registry.write_codec("s").name(), "stream-write");
         assert_eq!(registry.write_codec("other").name(), "json");
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn retries_follow_reader_precedence_without_changing_publish_codec() {
+        use crate::codec::WatermillStreamCodec;
+
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        registry.set_stream_read_codec("events", Arc::new(WatermillStreamCodec));
+        registry.set_group_read_codec("events", "native", Arc::new(EnvelopeStreamCodec::default()));
+        registry.set_subscription_read_codec(
+            "events",
+            "native",
+            "watermill",
+            Arc::new(WatermillStreamCodec),
+        );
+        for (group, consumer, watermill) in [
+            ("external", "worker", true),
+            ("native", "worker", false),
+            ("native", "watermill", true),
+        ] {
+            let fields = registry
+                .retry_fields("events", group, consumer, &test_message())
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert_eq!(WatermillStreamCodec.can_decode(&fields), watermill);
+            let decoded = registry
+                .read_codec("events", group, consumer)
+                .decode_fields(
+                    DecodeContext {
+                        stream: "events",
+                        redis_id: "1-0",
+                    },
+                    &fields,
+                )
+                .unwrap();
+            assert_eq!(decoded.uid, "good");
+            assert_eq!(decoded.payload, test_message().payload);
+        }
+        let published = registry
+            .write_codec("events")
+            .encode_fields(EncodeContext { stream: "events" }, &test_message())
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(EnvelopeStreamCodec::default().can_decode(&published));
+        assert!(!WatermillStreamCodec.can_decode(&published));
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn default_encoding_failure_can_fall_back_to_a_strict_reader() {
+        use crate::codec::{AutoDetectRedisStreamCodec, WatermillStreamCodec};
+        let read_only = Arc::new(AutoDetectRedisStreamCodec::with_watermill());
+        let registry = CodecRegistry::new(read_only.clone());
+        registry.set_stream_read_codec("events", Arc::new(WatermillStreamCodec));
+        let fields = registry
+            .retry_fields("events", "group", "worker", &test_message())
+            .unwrap();
+        assert!(WatermillStreamCodec.can_decode(&fields.into_iter().collect()));
+        registry.set_stream_write_codec("events", read_only);
+        assert!(registry
+            .retry_fields("events", "group", "worker", &test_message())
+            .is_err());
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn retries_respect_explicit_writers_and_read_only_codecs() {
+        use crate::codec::{AutoDetectRedisStreamCodec, WatermillStreamCodec};
+
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        registry.set_stream_read_codec("events", Arc::new(WatermillStreamCodec));
+        registry.set_stream_write_codec("events", Arc::new(NamedTestCodec("custom-writer")));
+        assert!(matches!(
+            registry.retry_fields("events", "group", "worker", &test_message()),
+            Err(EventBusError::Validation(_))
+        ));
+        assert_eq!(registry.write_codec("events").name(), "custom-writer");
+
+        registry.set_stream_write_codec("events", Arc::new(WatermillStreamCodec));
+        let fields = registry
+            .retry_fields("events", "group", "worker", &test_message())
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(WatermillStreamCodec.can_decode(&fields));
+        assert_eq!(registry.write_codec("events").name(), "watermill");
+
+        registry.set_stream_read_codec(
+            "read-only",
+            Arc::new(AutoDetectRedisStreamCodec::new(vec![Arc::new(
+                WatermillStreamCodec,
+            )])),
+        );
+        let error = registry
+            .retry_fields("read-only", "group", "worker", &test_message())
+            .unwrap_err();
+        assert!(error.to_string().contains("cannot be used for writes"));
+        registry.set_stream_read_codec(
+            "mixed",
+            Arc::new(AutoDetectRedisStreamCodec::with_watermill()),
+        );
+        let fields = registry
+            .retry_fields("mixed", "group", "worker", &test_message())
+            .unwrap()
+            .into_iter()
+            .collect();
+        assert!(EnvelopeStreamCodec::default().can_decode(&fields));
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn retry_size_limit_applies_to_selected_wire_format() {
+        use crate::codec::WatermillStreamCodec;
+
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        registry.set_stream_read_codec("events", Arc::new(WatermillStreamCodec));
+        let mut message = test_message();
+        message.payload = bytes::Bytes::from(vec![0; 6 * 1024 * 1024]);
+        let native = registry
+            .write_codec("events")
+            .encode_fields(EncodeContext { stream: "events" }, &message)
+            .unwrap();
+        assert!(validate_encoded_fields(&native).is_err());
+        let retry = registry
+            .retry_fields("events", "group", "worker", &message)
+            .unwrap();
+        assert!(validate_encoded_fields(&retry).is_ok());
     }
 
     #[derive(Debug)]

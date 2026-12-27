@@ -45,6 +45,19 @@ pub trait StreamBackend: Send + Sync + 'static {
         message: Message,
     ) -> impl Future<Output = Result<String, EventBusError>> + Send;
 
+    /// Republish a delivery for the same subscription. Backends with distinct
+    /// read and write formats can use the consumer context to keep retries
+    /// readable without changing ordinary publishers' encoding.
+    fn publish_retry(
+        &self,
+        stream: &str,
+        _group: &str,
+        _consumer: &str,
+        message: Message,
+    ) -> impl Future<Output = Result<String, EventBusError>> + Send {
+        self.publish(stream, message)
+    }
+
     fn reclaim_idle(
         &self,
         stream: &str,
