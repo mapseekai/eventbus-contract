@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.4 - 2026-12-27
+
+- Reject stream concurrency above Tokio's semaphore limit before creating a consumer group.
+  Prevent overflow when deriving the default pending ACK limit.
+- Report ACK worker failures on close and preserve error categories and sources for batch ACKs.
+- Treat numeric Redis retry counts outside the u32 range as malformed entries.
+- Report batch publish task failures under `ErrorScope::Publish`, warn on unused
+  `BatchOutcome` values and avoid allocating placeholder errors per message.
+- Support `FromStr` for `Topic`, `ConsumerGroup` and `ConsumerName` with the same validation as `TryFrom`.
+- Fix builds without default features. Correct Redis examples and clarify delivery,
+  acknowledgement and persistence guarantees in the guides.
+
 ## 0.2.3 - 2026-09-26
 
 - Reconnect Redis command connections created with `from_client` after connection loss.
