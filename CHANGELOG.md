@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add an opt-in Redis `WatermillMetadataCodec` to fill routing and schema metadata and reject conflicting aliases. Default JSON and existing Watermill encoding stay unchanged.
+
 ## 0.3.0 - 2026-12-27
 
 Upgrading from 0.2? Read the [migration guide](./MIGRATION-0.3.md) before restarting consumers.

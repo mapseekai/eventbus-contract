@@ -1034,3 +1034,167 @@ async fn strict_pre_ack_only_accepts_a_pending_id_once() {
         .await
         .unwrap();
 }
+
+// Go reads the raw Redis entry, checks the entire metadata map, and appends
+// an independently constructed Watermill message using aliases.
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
+async fn watermill_metadata_go_roundtrip() {
+    use eventbus_redis::WatermillMetadataCodec;
+    let backend = RedisBackend::from_client(client()).await.unwrap();
+    let stream = stream();
+    backend.set_watermill_read_stream(&stream);
+    backend.set_stream_write_codec(&stream, Arc::new(WatermillMetadataCodec));
+    let mut original = message(&stream);
+    original.kind = "Invoice".into();
+    original.source = "ledger".into();
+    original.key = "acct-1".into();
+    original.content_type = Some("application/octet-stream".into());
+    original.event_version = Some("v2".into());
+    original.idempotency_key = Some("op-1".into());
+    original.headers.insert("tenant".into(), "租户".into());
+    original.payload = bytes::Bytes::from_static(&[0, 255, 1]);
+    let id = backend.publish(&stream, original).await.unwrap();
+    backend.create_group(&stream, "group", &id).await.unwrap();
+
+    let status = std::process::Command::new("go")
+        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watermill-go"))
+        .env("GOWORK", "off")
+        .args(["run", "-mod=readonly", ".", &stream])
+        .status()
+        .expect("Go is required for the Watermill interoperability test");
+    assert!(status.success());
+    let entries = backend
+        .read_new(&stream, "group", "worker", 1, Duration::ZERO)
+        .await
+        .unwrap();
+    let entry = decoded(entries.into_iter().next().unwrap());
+    let msg = &entry.message;
+    assert_eq!(msg.uid, "go-1");
+    assert_eq!(msg.payload.as_ref(), &[255, 0, 2]);
+    assert_eq!(msg.kind, "Receipt");
+    assert_eq!(msg.source, "billing");
+    assert_eq!(msg.key, "acct-2");
+    assert_eq!(
+        msg.content_type.as_deref(),
+        Some("application/octet-stream")
+    );
+    assert_eq!(msg.event_version.as_deref(), Some("v3"));
+    assert_eq!(msg.idempotency_key.as_deref(), Some("op-2"));
+    assert_eq!(msg.headers["name"], "go.Receipt");
+    assert_eq!(msg.headers["tenant"], "租户");
+    backend.ack(&stream, "group", &entry.id).await.unwrap();
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("DEL")
+        .arg(&stream)
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
+    use eventbus_core::{PublishOptions, HEADER_DEAD_LETTER_REASON, HEADER_RETRY_ATTEMPT};
+    use eventbus_redis::WatermillMetadataCodec;
+
+    struct Retry(tokio::sync::mpsc::UnboundedSender<()>);
+    impl Handler for Retry {
+        fn handle(
+            &self,
+            delivery: Box<dyn DeliveryHandle>,
+        ) -> BoxFuture<'_, Result<(), EventBusError>> {
+            Box::pin(async move {
+                delivery
+                    .retry(Box::new(std::io::Error::other("retry-me")))
+                    .await?;
+                self.0.send(()).unwrap();
+                Ok(())
+            })
+        }
+    }
+    let backend = Arc::new(RedisBackend::from_client(client()).await.unwrap());
+    let topic = stream();
+    let dlq = format!("{topic}.dlq");
+    for name in [&topic, &dlq] {
+        backend.set_watermill_read_stream(name);
+        backend.set_stream_write_codec(name, Arc::new(WatermillMetadataCodec));
+        backend.create_group(name, "audit", "0").await.unwrap();
+    }
+    let bus = StreamBus::new(
+        backend.clone(),
+        StreamBusOptions::new().with_block_timeout(Duration::from_millis(10)),
+    )
+    .unwrap();
+    let cfg = SubscriptionConfig::builder(
+        Topic::new(&topic).unwrap(),
+        ConsumerGroup::new("processing").unwrap(),
+    )
+    .max_retry(1)
+    .retry_backoff(Duration::from_millis(1))
+    .dead_letter_topic(Topic::new(&dlq).unwrap())
+    .build()
+    .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let sub = bus.subscribe(cfg, Retry(tx)).await.unwrap();
+    let mut good = message(&topic);
+    good.kind = "Invoice".into();
+    good.key = "account".into();
+    good.source = "ledger".into();
+    good.content_type = Some("application/json".into());
+    good.event_version = Some("v1".into());
+    good.idempotency_key = Some("op-1".into());
+    let mut bad = good.clone();
+    bad.headers
+        .insert("partition_key".into(), "conflict".into());
+    let outcome = bus
+        .publish_batch(vec![bad, good.clone()], PublishOptions::default())
+        .await
+        .unwrap();
+    assert!(matches!(
+        outcome.results[0],
+        Err(EventBusError::Validation(_))
+    ));
+    assert!(outcome.results[1].is_ok());
+    for _ in 0..2 {
+        timeout(Duration::from_secs(3), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    sub.close().await.unwrap();
+    for (name, count) in [(&topic, 2), (&dlq, 1)] {
+        let entries = backend
+            .read_new(name, "audit", "reader", 10, Duration::ZERO)
+            .await
+            .unwrap();
+        assert_eq!(entries.len(), count);
+        for (i, entry) in entries.into_iter().enumerate() {
+            let entry = decoded(entry);
+            let msg = &entry.message;
+            assert_eq!(msg.kind, good.kind);
+            assert_eq!(msg.key, good.key);
+            assert_eq!(msg.source, good.source);
+            assert_eq!(msg.content_type, good.content_type);
+            assert_eq!(msg.event_version, good.event_version);
+            assert_eq!(msg.idempotency_key, good.idempotency_key);
+            if i == 1 || name == &dlq {
+                assert_eq!(msg.headers[HEADER_RETRY_ATTEMPT], "1");
+            }
+            if name == &dlq {
+                assert_eq!(msg.headers[HEADER_DEAD_LETTER_REASON], "retry-me");
+            }
+            backend.ack(name, "audit", &entry.id).await.unwrap();
+        }
+    }
+    let mut conn = client().get_multiplexed_async_connection().await.unwrap();
+    redis::cmd("DEL")
+        .arg(&topic)
+        .arg(&dlq)
+        .arg(metadata_key(&topic, "processing"))
+        .query_async::<usize>(&mut conn)
+        .await
+        .unwrap();
+}

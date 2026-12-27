@@ -76,6 +76,50 @@ backend.set_auto_detect_read_stream("mapset.mixed");
 
 Auto-detect is read-only. It tries matching codecs in order and can continue to later codecs if an earlier matching codec fails to decode. Writes still use the stream write codec, defaulting to the eventbus JSON `"message"` field.
 
+## Opt-in Watermill metadata (unreleased)
+
+Enable `watermill` directly or `redis-watermill` through the facade. The
+default JSON writer and `WatermillStreamCodec` keep their existing behavior.
+Choose the new writer separately for each destination, including dead-letter
+streams that need the same format.
+
+```rust
+use eventbus_redis::{RedisBackend, WatermillMetadataCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    backend.set_watermill_read_stream("events");
+    backend.set_stream_write_codec("events", Arc::new(WatermillMetadataCodec));
+}
+```
+
+| Message field | Key added when missing | Accepted aliases |
+| --- | --- | --- |
+| `kind` | `event_type` | `type`, `kind` |
+| `source` | `producer` | `source` |
+| `key` | `key` | `partition_key` |
+| `content_type` | `content-type` | `content_type` |
+| `event_version` | `event-version` | `event_version` |
+| `idempotency_key` | `idempotency-key` | — |
+
+Only nonempty typed values fill missing keys. Equal aliases keep their spelling.
+Different values within a row, including a conflicting nonempty typed value,
+fail validation before that entry reaches XADD. Other headers pass through,
+including Go CQRS `name`. No CQRS name is inferred.
+
+The reserved `_watermill_message_uuid` stays outside metadata. When this header
+matches the message UID, the writer treats the message as forwarded and omits
+the decoder defaults `watermill.message` and `watermill` for kind and source
+unless explicitly present in headers. Changing the UID or removing the marker
+makes those values explicit. The decoder still supplies a missing idempotency
+key from the UUID. Decoding retains the existing alias precedence.
+
+For distinct retry codecs, the new codec also checks the six fields after
+decoding. Custom codecs inherit a permissive `retry_metadata_matches` hook.
+The ignored `watermill_metadata_go_roundtrip` test requires Go 1.25+ and
+`EVENTBUS_REDIS_URL`. It uses the official Go Redis Streams marshaller in
+both directions.
+
 ## Retry encoding
 
 Retries use the active subscription, group or stream reader. For distinct

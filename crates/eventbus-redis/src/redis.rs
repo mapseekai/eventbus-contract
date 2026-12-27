@@ -252,7 +252,7 @@ impl CodecRegistry {
 
         // Field names alone cannot distinguish e.g. two envelope serializers.
         // Probe the actual reader without changing its registration.
-        let compatible = |fields: &[(String, Vec<u8>)]| {
+        let compatible = |writer: Option<&dyn RedisStreamCodec>, fields: &[(String, Vec<u8>)]| {
             if validate_encoded_fields(fields).is_err() {
                 return false;
             }
@@ -269,6 +269,9 @@ impl CodecRegistry {
                     .is_ok_and(|decoded| {
                         decoded.uid == message.uid
                             && decoded.payload == message.payload
+                            && writer
+                                .is_none_or(|codec| codec.retry_metadata_matches(message, &decoded))
+                            && reader.retry_metadata_matches(message, &decoded)
                             && [
                                 eventbus_core::HEADER_RETRY_ATTEMPT,
                                 eventbus_core::HEADER_RETRY_REASON,
@@ -278,14 +281,14 @@ impl CodecRegistry {
                     })
         };
         match encoded {
-            Ok(fields) if compatible(&fields) => return Ok(fields),
+            Ok(fields) if compatible(Some(writer.as_ref()), &fields) => return Ok(fields),
             Err(error) if explicit_writer => return Err(error),
             _ => {}
         }
         if !explicit_writer {
             let fallback = reader.encode_fields(EncodeContext { stream }, message)?;
             validate_encoded_fields(&fallback)?;
-            if compatible(&fallback) {
+            if compatible(None, &fallback) {
                 return Ok(fallback);
             }
         }
@@ -1815,6 +1818,50 @@ mod tests {
             .into_iter()
             .collect();
         assert!(EnvelopeStreamCodec::default().can_decode(&fields));
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
+    fn enhanced_retry_rejects_a_reader_that_loses_routing_fields() {
+        use crate::codec::{WatermillMetadataCodec, WatermillStreamCodec};
+        struct DropsKey;
+        impl RedisStreamCodec for DropsKey {
+            fn name(&self) -> &str {
+                "drops-key"
+            }
+            fn can_decode(&self, fields: &RedisStreamFields) -> bool {
+                WatermillStreamCodec.can_decode(fields)
+            }
+            fn encode_fields(
+                &self,
+                _: EncodeContext<'_>,
+                _: &Message,
+            ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
+                unreachable!()
+            }
+            fn decode_fields(
+                &self,
+                ctx: DecodeContext<'_>,
+                fields: &RedisStreamFields,
+            ) -> Result<Message, EventBusError> {
+                let mut msg = WatermillStreamCodec.decode_fields(ctx, fields)?;
+                msg.key.clear();
+                Ok(msg)
+            }
+        }
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        registry.set_stream_read_codec("events", Arc::new(DropsKey));
+        registry.set_stream_write_codec("events", Arc::new(WatermillMetadataCodec));
+        let mut msg = test_message();
+        msg.headers.insert("retry-attempt".into(), "1".into());
+        assert!(matches!(
+            registry.retry_fields("events", "group", "worker", &msg),
+            Err(EventBusError::Validation(_))
+        ));
+        registry.set_stream_write_codec("events", Arc::new(WatermillStreamCodec));
+        assert!(registry
+            .retry_fields("events", "group", "worker", &msg)
+            .is_ok());
     }
 
     #[cfg(feature = "watermill")]

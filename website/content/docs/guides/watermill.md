@@ -26,6 +26,40 @@ codec；相关实现和字段映射见
 [`crates/eventbus-redis/src/codec.rs`](https://github.com/mapseekai/eventbus-contract/blob/main/crates/eventbus-redis/src/codec.rs)。
 具体 API 签名以 [docs.rs](https://docs.rs/eventbus-redis) 为准。
 
+## 按流补齐 metadata（尚未发布）
+
+以下示例需要包含新编码器的源码版本，0.3.0 尚不支持。启用 `redis-watermill` 后，
+为需要补齐字段的流显式注册写入器。默认 JSON 和原有 `WatermillStreamCodec` 行为保持不变。
+死信流如需相同格式，也要单独注册。
+
+```rust
+use eventbus_contract::redis::{RedisBackend, WatermillMetadataCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    backend.set_watermill_read_stream("events");
+    backend.set_stream_write_codec("events", Arc::new(WatermillMetadataCodec));
+}
+```
+
+| 消息字段 | 缺失时写入的键 | 可识别的别名 |
+| --- | --- | --- |
+| `kind` | `event_type` | `type`、`kind` |
+| `source` | `producer` | `source` |
+| `key` | `key` | `partition_key` |
+| `content_type` | `content-type` | `content_type` |
+| `event_version` | `event-version` | `event_version` |
+| `idempotency_key` | `idempotency-key` | — |
+
+仅用非空字段补齐缺失值。已有别名同值时保留原键，同行多个键值不同或与非空字段冲突时，
+该条消息在 XADD 前返回校验错误。读取沿用原有优先级。重试使用不同的读写编码器时，
+新编码器会额外核对这六个字段。其他头原样保留，Go CQRS 的 `name` 需显式提供。
+
+保留头 `_watermill_message_uuid` 不写入 metadata。它与 UID 相同时，写入器按转发处理，
+不会为缺少对应头的 `kind` 和 `source` 补写解码默认值 `watermill.message` 和 `watermill`。
+如需显式传递这两个值，请设置对应头。更换 UID 或移除标记后，这两个值会视为显式值。
+缺少幂等键时，解码器仍用 UUID 补齐。
+
 ## 自动识别只用于读取
 
 auto-detect 的职责是读取侧在默认 JSON envelope 和 Watermill canonical entry 之间选择解码器；

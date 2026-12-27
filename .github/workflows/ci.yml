@@ -46,7 +46,11 @@ jobs:
         run: cargo test --workspace --no-default-features --locked
       - name: Check (no default features, all targets)
         run: cargo check --workspace --no-default-features --all-targets --locked
-      - name: Redis connection regressions
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: crates/eventbus-redis/tests/watermill-go/go.mod
+          cache-dependency-path: crates/eventbus-redis/tests/watermill-go/go.sum
+      - name: Redis and Go Watermill interoperability
         env:
           EVENTBUS_REDIS_URL: redis://127.0.0.1:6379/
         run: cargo test -p eventbus-redis --all-features -- --ignored
