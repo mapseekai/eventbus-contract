@@ -321,7 +321,10 @@ pub struct PublishOptions {
     pub idempotency_key: Option<String>,
     pub backpressure: Option<BackpressurePolicy>,
     pub topic_ttl: Option<Duration>,
+    /// Check the input content type before backend encoding. A typed value takes
+    /// precedence over the canonical header. Codecs may map metadata differently.
     pub expected_content_type: Option<String>,
+    /// Check the input event version before encoding, using the typed value first.
     pub expected_event_version: Option<String>,
 }
 

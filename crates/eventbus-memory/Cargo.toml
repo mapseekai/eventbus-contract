@@ -64,6 +64,10 @@ required-features = ["test-utils"]
 name = "review_regressions"
 required-features = ["test-utils"]
 
+[[test]]
+name = "delivery_lifecycle"
+required-features = ["test-utils"]
+
 [[bench]]
 name = "publish"
 harness = false

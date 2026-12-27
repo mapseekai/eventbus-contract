@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit};
 use tokio::task::JoinHandle;
 
 use crate::EventBusError;
@@ -10,6 +10,8 @@ use super::backend::StreamBackend;
 use super::observer::{ErrorObserver, ErrorScope};
 
 pub(super) struct AckRequest {
+    // A cancelled waiter must not release capacity while its ACK is queued.
+    pub _permit: Arc<OwnedSemaphorePermit>,
     pub id: String,
     pub done: oneshot::Sender<Result<(), EventBusError>>,
 }
@@ -105,23 +107,19 @@ async fn flush_batch<B: StreamBackend>(
         return;
     }
 
-    // Move IDs out of each request to avoid the per-ack `String` clone — the
-    // request is consumed in the same batch anyway, and we still have the
-    // oneshot `done` channel to reply on.
-    let mut ids: Vec<String> = Vec::with_capacity(buf.len());
-    let mut dones = Vec::with_capacity(buf.len());
-    for req in buf.drain(..) {
-        ids.push(req.id);
-        dones.push(req.done);
-    }
-
+    // Retain the requests (and their permits) across the backend call.
+    let ids: Vec<_> = buf
+        .iter_mut()
+        .map(|req| std::mem::take(&mut req.id))
+        .collect();
     match backend.ack_many(stream, group, &ids).await {
         Ok(()) => {
-            for done in dones {
-                let _ = done.send(Ok(()));
+            for request in buf.drain(..) {
+                let _ = request.done.send(Ok(()));
             }
         }
         Err(err) => {
+            let dones = buf.drain(..).map(|req| req.done).collect();
             if let Some(obs) = error_observer {
                 obs.on_error(ErrorScope::AckFlush, &err);
             }

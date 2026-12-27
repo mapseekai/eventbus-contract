@@ -31,7 +31,7 @@ fn build_rejects_when_dependent_field_invalid() {
 
 #[cfg(feature = "test-utils")]
 #[tokio::test]
-async fn fan_out_and_overflowing_retry_deadlines_are_rejected() {
+async fn subscription_validates_batch_capacity_retry_deadline_and_balance() {
     use std::sync::Arc;
 
     use eventbus_core::stream::{StreamBus, StreamBusOptions};
@@ -49,6 +49,25 @@ async fn fan_out_and_overflowing_retry_deadlines_are_rejected() {
             Box::pin(async { Ok(()) })
         }
     }
+
+    let largest_batch = StreamBus::new(
+        Arc::new(MemoryStreamBackend::default()),
+        StreamBusOptions::new().with_ack_batch_size(tokio::sync::Semaphore::MAX_PERMITS / 4),
+    )
+    .unwrap();
+    let valid = SubscriptionConfig::builder(
+        Topic::new("evt.batch").unwrap(),
+        ConsumerGroup::new("cg.batch").unwrap(),
+    )
+    .build()
+    .unwrap();
+    largest_batch
+        .subscribe(valid, Noop)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
 
     let invalid_time = SubscriptionConfig::builder(
         Topic::new("evt.time").unwrap(),

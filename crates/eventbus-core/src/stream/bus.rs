@@ -36,8 +36,7 @@ type DeliveryTaskResult = Result<(), EventBusError>;
 ///
 /// Unified limiter semantics: every message in flight holds exactly one
 /// [`OwnedSemaphorePermit`] from `limiter`, for the full handler + ack
-/// round-trip. The permit drops with the `Delivery`, so every termination
-/// path (success, panic, cancel, orphan) returns the slot automatically.
+/// round-trip. Handler, delivery and queued ACK share ownership until all finish.
 #[derive(Clone)]
 struct RuntimeState {
     handler: Arc<dyn Handler>,
@@ -341,7 +340,11 @@ impl<B: StreamBackend> StreamBus<B> {
         }
 
         let total = msgs.len();
-        let parallelism = total.clamp(1, self.options.publish_batch_parallelism);
+        let mut parallelism = self.options.publish_batch_parallelism;
+        if let Some(policy) = &opts.backpressure {
+            parallelism = parallelism.min(policy.max_in_flight);
+        }
+        let parallelism = total.clamp(1, parallelism);
         let mut iter = msgs.into_iter().enumerate();
         let mut tasks: JoinSet<(usize, Result<MessageId, EventBusError>)> = JoinSet::new();
         let mut results: Vec<Option<Result<MessageId, EventBusError>>> =
@@ -418,6 +421,29 @@ impl<B: StreamBackend> StreamBus<B> {
             message.set_idempotency_key(idempotency_key);
         }
 
+        // Match Message::normalize precedence without rewriting the wire envelope.
+        for (field, expected, typed, header) in [
+            (
+                "content type",
+                &options.expected_content_type,
+                &message.content_type,
+                crate::HEADER_CONTENT_TYPE,
+            ),
+            (
+                "event version",
+                &options.expected_event_version,
+                &message.event_version,
+                crate::HEADER_EVENT_VERSION,
+            ),
+        ] {
+            if let Some(expected) = expected {
+                if typed.as_ref().or_else(|| message.headers.get(header)) != Some(expected) {
+                    return Err(EventBusError::Validation(format!(
+                        "unexpected message {field}"
+                    )));
+                }
+            }
+        }
         Ok(message)
     }
 
@@ -470,7 +496,7 @@ impl<B: StreamBackend> StreamBus<B> {
                 if !wait_for_task_or_close(
                     &mut tasks,
                     &mut close_rx,
-                    backoff.peek(),
+                    &runtime.limiter,
                     observer.as_ref(),
                     &mut first_delivery_error,
                 )
@@ -715,6 +741,8 @@ impl<B: StreamBackend> StreamBus<B> {
         let state = claimed.state.with_max_attempt(max_attempt);
         let max_payload_bytes = self.options.max_payload_bytes;
         let ack_mode = config.ack_mode;
+        // The handler may keep working after dropping or transferring its delivery.
+        let permit = Arc::new(permit);
 
         // Post-decode safety net: oversized payloads are routed straight to
         // dead-letter (when configured) so the user handler never sees them.
@@ -731,7 +759,7 @@ impl<B: StreamBackend> StreamBus<B> {
                 claimed.message,
                 state,
                 Arc::clone(&config),
-                permit,
+                Arc::clone(&permit),
             ));
             if config.dead_letter_topic.is_some() {
                 return delivery.nack(Box::new(oversize_err)).await;
@@ -746,7 +774,7 @@ impl<B: StreamBackend> StreamBus<B> {
             claimed.message,
             state,
             Arc::clone(&config),
-            permit,
+            Arc::clone(&permit),
         ));
 
         match ack_mode {
@@ -998,10 +1026,6 @@ impl BackoffState {
         }
     }
 
-    fn peek(&self) -> Duration {
-        self.base
-    }
-
     fn next(&mut self) -> Duration {
         let dur = self.current;
         let next_raw = dur.saturating_mul(2).min(MAX_BACKOFF_CEILING);
@@ -1034,15 +1058,13 @@ async fn sleep_or_close(close_rx: &mut watch::Receiver<bool>, duration: Duration
 async fn wait_for_task_or_close(
     tasks: &mut JoinSet<DeliveryTaskResult>,
     close_rx: &mut watch::Receiver<bool>,
-    duration: Duration,
+    limiter: &Semaphore,
     observer: Option<&Arc<dyn ErrorObserver>>,
     first_delivery_error: &mut Option<EventBusError>,
 ) -> bool {
-    if tasks.is_empty() {
-        return sleep_or_close(close_rx, duration).await;
-    }
-
     tokio::select! {
+        // A completed task can also release capacity. Observe its result first.
+        biased;
         changed = close_rx.changed() => {
             if changed.is_err() {
                 false
@@ -1050,7 +1072,7 @@ async fn wait_for_task_or_close(
                 !*close_rx.borrow()
             }
         }
-        result = tasks.join_next() => match result {
+        result = tasks.join_next(), if !tasks.is_empty() => match result {
             Some(Ok(Ok(()))) | None => true,
             Some(Ok(Err(err))) => {
                 first_delivery_error.get_or_insert(err);
@@ -1066,6 +1088,8 @@ async fn wait_for_task_or_close(
                 true
             }
         },
+        // A transferred delivery can finish independently of the remaining tasks.
+        permit = limiter.acquire() => permit.is_ok(),
     }
 }
 
@@ -1074,6 +1098,25 @@ mod tests {
     use std::time::Duration;
 
     use super::{BackoffState, StreamBusOptions, MAX_BACKOFF_CEILING};
+
+    #[tokio::test]
+    async fn completed_panic_is_observed_before_reusing_capacity() {
+        let (_tx, mut close) = tokio::sync::watch::channel(false);
+        let limiter = tokio::sync::Semaphore::new(1);
+        let mut tasks = tokio::task::JoinSet::new();
+        let task = tasks.spawn(async { panic!("handler failed") });
+        while !task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+        let mut first_error = None;
+        assert!(
+            super::wait_for_task_or_close(&mut tasks, &mut close, &limiter, None, &mut first_error)
+                .await
+        );
+        assert!(tasks.is_empty());
+        assert!(first_error.is_some());
+        assert_eq!(limiter.available_permits(), 1);
+    }
 
     #[tokio::test]
     async fn cancelled_publish_is_reported_as_an_error_only() {

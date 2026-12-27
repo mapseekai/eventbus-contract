@@ -2054,3 +2054,63 @@ async fn supported_retry_budgets_preserve_the_full_attempt_count() {
         sub.close().await.unwrap();
     }
 }
+
+#[cfg(feature = "test-utils")]
+#[tokio::test]
+async fn publish_checks_expected_envelope_fields_for_single_and_batch_messages() {
+    let backend = Arc::new(MemoryStreamBackend::default());
+    let bus = StreamBus::new(Arc::clone(&backend), StreamBusOptions::new()).unwrap();
+    let mut valid = message("schema", "valid");
+    valid.content_type = Some("application/json".into());
+    valid.event_version = Some("v1".into());
+    let mut wrong_type = valid.clone();
+    wrong_type.content_type = Some("text/plain".into());
+    let mut wrong_version = valid.clone();
+    wrong_version.event_version = Some("v2".into());
+    let missing = message("schema", "missing");
+    let options = PublishOptions::new()
+        .with_expected_content_type("application/json")
+        .with_expected_event_version("v1");
+    for invalid in [&wrong_type, &wrong_version, &missing] {
+        assert!(matches!(
+            bus.publish(invalid.clone(), options.clone()).await,
+            Err(EventBusError::Validation(_))
+        ));
+    }
+    assert_eq!(backend.stream_len("schema").await, 0);
+    bus.publish(valid.clone(), options.clone()).await.unwrap();
+    let outcome = bus
+        .publish_batch(
+            vec![wrong_type, valid, wrong_version, missing.clone()],
+            options.clone(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.results.len(), 4);
+    assert!(outcome.results[1].is_ok());
+    for index in [0, 2, 3] {
+        assert!(matches!(
+            outcome.results[index],
+            Err(EventBusError::Validation(_))
+        ));
+    }
+    assert_eq!(backend.stream_len("schema").await, 2);
+    let mut headers_only = missing.clone();
+    headers_only.headers.insert(
+        eventbus_core::HEADER_CONTENT_TYPE.into(),
+        "application/json".into(),
+    );
+    headers_only
+        .headers
+        .insert(eventbus_core::HEADER_EVENT_VERSION.into(), "v1".into());
+    bus.publish(headers_only.clone(), options.clone())
+        .await
+        .unwrap();
+    headers_only.event_version = Some("v2".into());
+    assert!(matches!(
+        bus.publish(headers_only, options).await,
+        Err(EventBusError::Validation(_))
+    ));
+    // No expectation means optional typed fields remain optional.
+    bus.publish(missing, PublishOptions::new()).await.unwrap();
+}
