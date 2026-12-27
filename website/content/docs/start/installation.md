@@ -16,14 +16,14 @@ API 参考见 [docs.rs 上的 eventbus-contract](https://docs.rs/eventbus-contra
 
 ```toml
 [dependencies]
-eventbus-contract = "0.3.1"
+eventbus-contract = "0.3.2"
 ```
 
 生产环境使用 Redis Streams：
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.1", features = ["redis"] }
+eventbus-contract = { version = "0.3.2", features = ["redis"] }
 ```
 
 若要读取 Go Watermill 的 canonical Redis Stream entry，启用
@@ -31,9 +31,9 @@ eventbus-contract = { version = "0.3.1", features = ["redis"] }
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
 ```
 
-0.3.1 中的 outbox 和 integration 仅限工作区使用。
+0.3.2 中的 outbox 和 integration 仅限工作区使用。
 
 从 0.2 升级时，请先阅读[迁移指南](https://github.com/mapseekai/eventbus-contract/blob/main/MIGRATION-0.3.md)，核对 AtMostOnce 订阅的确认模式、重试预算与死信主题。

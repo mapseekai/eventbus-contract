@@ -9,7 +9,7 @@ weight: 30
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
 ```
 
 这个 Feature 会启用 Redis 后端及 Watermill codec。迁移 facade crate 与 Feature 的背景见
@@ -65,13 +65,14 @@ Go 消费端可通过 `msg.Metadata.Get("event_type")` 和 `msg.Metadata.Get("pr
 读取这两个值。若已设置 `type = "order.created"`，写入器只保留 `type`，不会再添加
 `event_type`。接收方只读取规范键时，请在发送前统一别名。
 
-## 双向传递关联 ID（尚未发布）
+## 双向传递关联 ID（自 0.3.2 起）
 
-以下示例需要包含 `WatermillCorrelationCodec` 的源码版本，0.3.1 尚未提供。
+从 0.3.1 升级后，默认 JSON 和既有 Watermill 编码器的行为保持不变。要让 Rust 和 Go 共享请求关联 ID，请使用以下配置替代上例。
 启用 `redis-watermill` 后，在目标流的读写两端显式注册。死信流需单独配置。
 
 ```rust
 use eventbus_contract::redis::{RedisBackend, WatermillCorrelationCodec};
+use eventbus_contract::prelude::Message;
 use std::sync::Arc;
 
 fn configure(backend: &RedisBackend) {
@@ -79,7 +80,13 @@ fn configure(backend: &RedisBackend) {
     backend.set_stream_read_codec("orders", codec.clone());
     backend.set_stream_write_codec("orders", codec);
 }
+
+fn attach_request(message: &mut Message, request_id: &str) {
+    message.correlation_uid = Some(request_id.to_owned());
+}
 ```
+
+发布新消息前调用 `attach_request(&mut message, "request-123")`。Go 端收到的 `correlation_id` 为 `request-123`。反向传递时，Rust 可通过 `message.correlation_uid.as_deref()` 读取。
 
 新编码器沿用上述六字段映射。发布时，非空 `Message::correlation_uid` 补齐缺失的
 `correlation_id`。已有头与非空字段不一致（包括显式空头）时，该条消息在 XADD 前失败。
