@@ -23,14 +23,14 @@
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.1", features = ["redis"] }
+//! eventbus-contract = { version = "0.3.2", features = ["redis"] }
 //! ```
 //!
 //! Enable Watermill Redis stream compatibility only when needed:
 //!
 //! ```toml
 //! [dependencies]
-//! eventbus-contract = { version = "0.3.1", features = ["redis-watermill"] }
+//! eventbus-contract = { version = "0.3.2", features = ["redis-watermill"] }
 //! ```
 //!
 //! The JSON writer stays active until you select a writer for the stream.
@@ -45,6 +45,29 @@
 //! fn configure(backend: &RedisBackend) {
 //!     backend.set_watermill_read_stream("orders");
 //!     backend.set_stream_write_codec("orders", Arc::new(WatermillMetadataCodec));
+//! }
+//! # }
+//! ```
+//!
+//! For Go Watermill correlation IDs, use this configuration instead. Set
+//! `correlation_uid` before publishing. The reader keeps the `correlation_id`
+//! header and restores its nonempty value to the typed field.
+//!
+//! ```
+//! # #[cfg(feature = "redis-watermill")]
+//! # {
+//! use eventbus_contract::redis::{RedisBackend, WatermillCorrelationCodec};
+//! use eventbus_contract::prelude::Message;
+//! use std::sync::Arc;
+//!
+//! fn configure(backend: &RedisBackend) {
+//!     let codec = Arc::new(WatermillCorrelationCodec);
+//!     backend.set_stream_read_codec("orders", codec.clone());
+//!     backend.set_stream_write_codec("orders", codec);
+//! }
+//!
+//! fn attach_request(message: &mut Message, request_id: &str) {
+//!     message.correlation_uid = Some(request_id.to_owned());
 //! }
 //! # }
 //! ```

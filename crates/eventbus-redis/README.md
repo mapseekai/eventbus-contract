@@ -9,7 +9,7 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.3.1", features = ["redis"] }
+eventbus-contract = { version = "0.3.2", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
@@ -43,7 +43,7 @@ For Watermill-produced streams, enable the feature and register the codec per st
 
 ```toml
 [dependencies]
-eventbus-redis = { version = "0.3.1", features = ["watermill"] }
+eventbus-redis = { version = "0.3.2", features = ["watermill"] }
 ```
 
 ```rust
@@ -120,7 +120,7 @@ The ignored `watermill_metadata_go_roundtrip` test requires Go 1.25+ and
 `EVENTBUS_REDIS_URL`. It uses the official Go Redis Streams marshaller in
 both directions.
 
-## Go Watermill correlation IDs (unreleased)
+## Go Watermill correlation IDs (since 0.3.2)
 
 With the `watermill` feature, select `WatermillCorrelationCodec` for both
 directions on each participating stream, including any dead-letter stream.

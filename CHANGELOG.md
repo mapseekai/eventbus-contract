@@ -1,8 +1,9 @@
 # Changelog
 
-## Unreleased
+## 0.3.2 - 2026-12-27
 
-- Add an opt-in `WatermillCorrelationCodec` for bidirectional mapping between `Message::correlation_uid` and Go Watermill's `correlation_id`. Existing codecs keep their behavior. Test correlation middleware and trace header passthrough in both directions with Redis.
+- Add an opt-in `WatermillCorrelationCodec` for bidirectional mapping between `Message::correlation_uid` and Go Watermill's `correlation_id`. Existing codecs keep their behavior. See the [Watermill guide](https://mapseekai.github.io/eventbus-contract/docs/guides/watermill/) for stream registration, header conflicts and retries.
+- Verify Go correlation middleware propagation and bidirectional trace header passthrough with Redis.
 
 ## 0.3.1 - 2026-12-27
 
