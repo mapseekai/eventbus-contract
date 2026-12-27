@@ -9,7 +9,7 @@ Redis Streams `StreamBackend` for the [eventbus-contract](https://crates.io/crat
 
 ```toml
 [dependencies]
-eventbus-contract = { version = "0.2.3", features = ["redis"] }
+eventbus-contract = { version = "0.2.4", features = ["redis"] }
 redis = { version = "1", features = ["tokio-comp"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```

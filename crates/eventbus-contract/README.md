@@ -14,7 +14,7 @@ application for the `#[tokio::main]` macro and its multithreaded runtime.
 
 ```toml
 [dependencies]
-eventbus-contract = "0.2.3"
+eventbus-contract = "0.2.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 ```
 
@@ -59,7 +59,7 @@ Watermill entries and register the matching codec on the stream.
 
 ```toml
 # Replace the facade dependency above for Watermill support.
-eventbus-contract = { version = "0.2.3", features = ["redis-watermill"] }
+eventbus-contract = { version = "0.2.4", features = ["redis-watermill"] }
 ```
 
 ## Features
