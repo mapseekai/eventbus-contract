@@ -346,31 +346,7 @@ impl RedisStreamCodec for WatermillMetadataCodec {
         _ctx: EncodeContext<'_>,
         msg: &Message,
     ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
-        let mut metadata = msg.headers.clone();
-        // The decoder adds this reserved marker even when no routing metadata
-        // was supplied. Do not turn its inferred defaults into producer claims.
-        let forwarded = metadata.remove(WATERMILL_UUID_FIELD).as_ref() == Some(&msg.uid);
-        for (names, typed) in metadata_fields(msg) {
-            let mut existing = names.iter().filter_map(|name| metadata.get(*name));
-            if let Some(first) = existing.next() {
-                if existing.any(|value| value != first) || typed.is_some_and(|v| v != first) {
-                    return Err(EventBusError::Validation(format!(
-                        "conflicting Watermill metadata for {}",
-                        names[0]
-                    )));
-                }
-            } else if let Some(value) = typed {
-                if forwarded
-                    && matches!(
-                        (names[0], value),
-                        ("event_type", DEFAULT_KIND) | ("producer", DEFAULT_SOURCE)
-                    )
-                {
-                    continue;
-                }
-                metadata.insert(names[0].to_owned(), value.to_owned());
-            }
-        }
+        let metadata = enriched_metadata(msg)?;
         encode_watermill(msg, &metadata)
     }
 
@@ -399,6 +375,121 @@ impl RedisStreamCodec for WatermillMetadataCodec {
                 expected.is_none_or(|value| actual.unwrap_or_default() == value)
             })
     }
+}
+
+#[cfg(feature = "watermill")]
+fn enriched_metadata(msg: &Message) -> Result<HashMap<String, String>, EventBusError> {
+    let mut metadata = msg.headers.clone();
+    // The decoder adds this reserved marker even when no routing metadata
+    // was supplied. Do not turn its inferred defaults into producer claims.
+    let forwarded = metadata.remove(WATERMILL_UUID_FIELD).as_ref() == Some(&msg.uid);
+    for (names, typed) in metadata_fields(msg) {
+        let mut existing = names.iter().filter_map(|name| metadata.get(*name));
+        if let Some(first) = existing.next() {
+            if existing.any(|value| value != first) || typed.is_some_and(|v| v != first) {
+                return Err(EventBusError::Validation(format!(
+                    "conflicting Watermill metadata for {}",
+                    names[0]
+                )));
+            }
+        } else if let Some(value) = typed {
+            if forwarded
+                && matches!(
+                    (names[0], value),
+                    ("event_type", DEFAULT_KIND) | ("producer", DEFAULT_SOURCE)
+                )
+            {
+                continue;
+            }
+            metadata.insert(names[0].to_owned(), value.to_owned());
+        }
+    }
+    Ok(metadata)
+}
+
+#[cfg(feature = "watermill")]
+const CORRELATION_ID: &str = "correlation_id";
+
+/// Opt-in [`WatermillMetadataCodec`] behavior plus Go Watermill correlation IDs.
+///
+/// Maps nonempty `Message::correlation_uid` to `correlation_id` and restores
+/// it on read, retaining the header. Conflicting explicit values fail before
+/// publication. No ID is generated. Trace headers pass through unchanged.
+///
+/// Register both sides on each participating stream, including dead letters.
+///
+/// ```
+/// use eventbus_redis::{RedisBackend, WatermillCorrelationCodec};
+/// use std::sync::Arc;
+///
+/// fn configure(backend: &RedisBackend) {
+///     let codec = Arc::new(WatermillCorrelationCodec);
+///     backend.set_stream_read_codec("orders", codec.clone());
+///     backend.set_stream_write_codec("orders", codec);
+/// }
+/// ```
+#[cfg(feature = "watermill")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WatermillCorrelationCodec;
+
+#[cfg(feature = "watermill")]
+impl RedisStreamCodec for WatermillCorrelationCodec {
+    fn name(&self) -> &str {
+        "watermill-correlation"
+    }
+
+    fn encode_fields(
+        &self,
+        _ctx: EncodeContext<'_>,
+        msg: &Message,
+    ) -> Result<Vec<(String, Vec<u8>)>, EventBusError> {
+        let mut metadata = enriched_metadata(msg)?;
+        if let Some(id) = correlation_header(msg)? {
+            metadata
+                .entry(CORRELATION_ID.into())
+                .or_insert_with(|| id.to_owned());
+        }
+        encode_watermill(msg, &metadata)
+    }
+
+    fn decode_fields(
+        &self,
+        ctx: DecodeContext<'_>,
+        fields: &RedisStreamFields,
+    ) -> Result<Message, EventBusError> {
+        let mut msg = WatermillMetadataCodec.decode_fields(ctx, fields)?;
+        msg.correlation_uid = msg
+            .headers
+            .get(CORRELATION_ID)
+            .filter(|id| !id.is_empty())
+            .cloned();
+        Ok(msg)
+    }
+
+    fn can_decode(&self, fields: &RedisStreamFields) -> bool {
+        WatermillMetadataCodec.can_decode(fields)
+    }
+
+    fn retry_metadata_matches(&self, original: &Message, decoded: &Message) -> bool {
+        let Ok(expected) = correlation_header(original) else {
+            return false;
+        };
+        WatermillMetadataCodec.retry_metadata_matches(original, decoded)
+            && decoded.correlation_uid.as_deref() == expected.filter(|id| !id.is_empty())
+            && decoded.headers.get(CORRELATION_ID).map(String::as_str) == expected
+    }
+}
+
+#[cfg(feature = "watermill")]
+fn correlation_header(msg: &Message) -> Result<Option<&str>, EventBusError> {
+    let typed = msg.correlation_uid.as_deref().filter(|id| !id.is_empty());
+    let header = msg.headers.get(CORRELATION_ID).map(String::as_str);
+    if typed.zip(header).is_some_and(|(a, b)| a != b) {
+        return Err(EventBusError::Validation(
+            "conflicting Watermill metadata for correlation_id".into(),
+        ));
+    }
+    Ok(typed.or(header))
 }
 
 #[cfg(feature = "watermill")]
@@ -726,13 +817,13 @@ mod watermill_stream_codec_tests {
 
     use bytes::Bytes;
     use eventbus_core::{
-        Message, HEADER_CONTENT_TYPE, HEADER_EVENT_VERSION, HEADER_IDEMPOTENCY_KEY,
+        EventBusError, Message, HEADER_CONTENT_TYPE, HEADER_EVENT_VERSION, HEADER_IDEMPOTENCY_KEY,
     };
     use rmp_serde::to_vec_named;
 
     use super::{
-        DecodeContext, EncodeContext, RedisStreamCodec, RedisStreamFields, WatermillMetadataCodec,
-        WatermillStreamCodec,
+        DecodeContext, EncodeContext, RedisStreamCodec, RedisStreamFields,
+        WatermillCorrelationCodec, WatermillMetadataCodec, WatermillStreamCodec,
     };
 
     fn sample_metadata() -> HashMap<String, String> {
@@ -792,6 +883,71 @@ mod watermill_stream_codec_tests {
             .into_iter()
             .collect();
         rmp_serde::from_slice(&fields["metadata"]).unwrap()
+    }
+
+    #[test]
+    fn correlation_is_opt_in_and_never_synthesized() {
+        let codec = WatermillCorrelationCodec;
+        for (typed, header, expected) in [
+            (None, None, None),
+            (Some(""), None, None),
+            (None, Some(""), Some("")),
+            (Some(""), Some("go"), Some("go")),
+            (None, Some("go"), Some("go")),
+            (Some("rust"), None, Some("rust")),
+            (Some("请求"), Some("请求"), Some("请求")),
+        ] {
+            let mut msg = sample_message();
+            msg.correlation_uid = typed.map(str::to_owned);
+            if let Some(value) = header {
+                msg.headers.insert("correlation_id".into(), value.into());
+            }
+            let fields = codec
+                .encode_fields(EncodeContext { stream: "events" }, &msg)
+                .unwrap()
+                .into_iter()
+                .collect();
+            let decoded = codec.decode_fields(decode_context(), &fields).unwrap();
+            assert_eq!(
+                decoded.headers.get("correlation_id").map(String::as_str),
+                expected
+            );
+            assert_eq!(
+                decoded.correlation_uid.as_deref(),
+                expected.filter(|id| !id.is_empty())
+            );
+            assert!(codec.retry_metadata_matches(&msg, &decoded));
+            for old in [
+                &WatermillStreamCodec as &dyn RedisStreamCodec,
+                &WatermillMetadataCodec,
+            ] {
+                assert_eq!(
+                    encoded_headers(old, &msg)
+                        .get("correlation_id")
+                        .map(String::as_str),
+                    header
+                );
+                let legacy = old.decode_fields(decode_context(), &fields).unwrap();
+                assert!(legacy.correlation_uid.is_none());
+                assert_eq!(legacy.headers, decoded.headers);
+            }
+        }
+    }
+
+    #[test]
+    fn correlation_conflicts_reject_the_entry_without_leaking_ids() {
+        for value in ["", "private-header"] {
+            let mut msg = sample_message();
+            msg.correlation_uid = Some("private-typed".into());
+            msg.headers.insert("correlation_id".into(), value.into());
+            let err = WatermillCorrelationCodec
+                .encode_fields(EncodeContext { stream: "events" }, &msg)
+                .unwrap_err();
+            assert!(
+                matches!(err, EventBusError::Validation(ref reason) if reason == "conflicting Watermill metadata for correlation_id")
+            );
+            assert!(!WatermillCorrelationCodec.retry_metadata_matches(&msg, &msg));
+        }
     }
 
     #[test]

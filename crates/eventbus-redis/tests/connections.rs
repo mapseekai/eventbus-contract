@@ -1041,11 +1041,28 @@ async fn strict_pre_ack_only_accepts_a_pending_id_once() {
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
 async fn watermill_metadata_go_roundtrip() {
-    use eventbus_redis::WatermillMetadataCodec;
+    go_roundtrip(false).await;
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL and Go 1.25+"]
+async fn watermill_correlation_go_roundtrip() {
+    go_roundtrip(true).await;
+}
+
+#[cfg(feature = "watermill")]
+async fn go_roundtrip(correlate: bool) {
+    use eventbus_redis::{WatermillCorrelationCodec, WatermillMetadataCodec};
     let backend = RedisBackend::from_client(client()).await.unwrap();
     let stream = stream();
-    backend.set_watermill_read_stream(&stream);
-    backend.set_stream_write_codec(&stream, Arc::new(WatermillMetadataCodec));
+    if correlate {
+        backend.set_stream_read_codec(&stream, Arc::new(WatermillCorrelationCodec));
+        backend.set_stream_write_codec(&stream, Arc::new(WatermillCorrelationCodec));
+    } else {
+        backend.set_watermill_read_stream(&stream);
+        backend.set_stream_write_codec(&stream, Arc::new(WatermillMetadataCodec));
+    }
     let mut original = message(&stream);
     original.kind = "Invoice".into();
     original.source = "ledger".into();
@@ -1055,14 +1072,31 @@ async fn watermill_metadata_go_roundtrip() {
     original.idempotency_key = Some("op-1".into());
     original.headers.insert("tenant".into(), "租户".into());
     original.payload = bytes::Bytes::from_static(&[0, 255, 1]);
+    if correlate {
+        original
+            .set_trace_context(&eventbus_core::TraceContext {
+                correlation_uid: Some("rust-request".into()),
+                trace_uid: Some("local-only".into()),
+                trace_parent: Some(
+                    "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01".into(),
+                ),
+                trace_state: Some("vendor=rust".into()),
+                baggage: Some("tenant=acme,region=west".into()),
+            })
+            .unwrap();
+    }
     let id = backend.publish(&stream, original).await.unwrap();
     backend.create_group(&stream, "group", &id).await.unwrap();
 
-    let status = std::process::Command::new("go")
-        .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watermill-go"))
+    // Keep the Redis connection driver running while Go builds the helper.
+    let mut go = std::process::Command::new("go");
+    go.current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watermill-go"))
         .env("GOWORK", "off")
         .args(["run", "-mod=readonly", ".", &stream])
-        .status()
+        .arg(if correlate { "correlation" } else { "metadata" });
+    let status = tokio::task::spawn_blocking(move || go.status())
+        .await
+        .expect("Go test worker panicked")
         .expect("Go is required for the Watermill interoperability test");
     assert!(status.success());
     let entries = backend
@@ -1082,6 +1116,18 @@ async fn watermill_metadata_go_roundtrip() {
     );
     assert_eq!(msg.event_version.as_deref(), Some("v3"));
     assert_eq!(msg.idempotency_key.as_deref(), Some("op-2"));
+    if correlate {
+        let ctx = msg.trace_context();
+        assert_eq!(msg.headers["correlation_id"], "go-request");
+        assert_eq!(ctx.correlation_uid.as_deref(), Some("go-request"));
+        assert_eq!(
+            ctx.trace_parent.as_deref(),
+            Some("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01")
+        );
+        assert_eq!(ctx.trace_state.as_deref(), Some("vendor=go"));
+        assert_eq!(ctx.baggage.as_deref(), Some("tenant=example,region=east"));
+        assert!(ctx.trace_uid.is_none());
+    }
     assert_eq!(msg.headers["name"], "go.Receipt");
     assert_eq!(msg.headers["tenant"], "租户");
     backend.ack(&stream, "group", &entry.id).await.unwrap();
@@ -1097,8 +1143,20 @@ async fn watermill_metadata_go_roundtrip() {
 #[tokio::test]
 #[ignore = "requires EVENTBUS_REDIS_URL"]
 async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
+    batch_retry_and_dead_letter(false).await;
+}
+
+#[cfg(feature = "watermill")]
+#[tokio::test]
+#[ignore = "requires EVENTBUS_REDIS_URL"]
+async fn batch_retry_and_dead_letter_preserve_correlation_id() {
+    batch_retry_and_dead_letter(true).await;
+}
+
+#[cfg(feature = "watermill")]
+async fn batch_retry_and_dead_letter(correlate: bool) {
     use eventbus_core::{PublishOptions, HEADER_DEAD_LETTER_REASON, HEADER_RETRY_ATTEMPT};
-    use eventbus_redis::WatermillMetadataCodec;
+    use eventbus_redis::{WatermillCorrelationCodec, WatermillMetadataCodec};
 
     struct Retry(tokio::sync::mpsc::UnboundedSender<()>);
     impl Handler for Retry {
@@ -1119,8 +1177,13 @@ async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
     let topic = stream();
     let dlq = format!("{topic}.dlq");
     for name in [&topic, &dlq] {
-        backend.set_watermill_read_stream(name);
-        backend.set_stream_write_codec(name, Arc::new(WatermillMetadataCodec));
+        if correlate {
+            backend.set_stream_read_codec(name, Arc::new(WatermillCorrelationCodec));
+            backend.set_stream_write_codec(name, Arc::new(WatermillCorrelationCodec));
+        } else {
+            backend.set_watermill_read_stream(name);
+            backend.set_stream_write_codec(name, Arc::new(WatermillMetadataCodec));
+        }
         backend.create_group(name, "audit", "0").await.unwrap();
     }
     let bus = StreamBus::new(
@@ -1146,9 +1209,15 @@ async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
     good.content_type = Some("application/json".into());
     good.event_version = Some("v1".into());
     good.idempotency_key = Some("op-1".into());
+    good.correlation_uid = Some("request-7".into());
+    good.headers.insert("baggage".into(), "tenant=acme".into());
     let mut bad = good.clone();
-    bad.headers
-        .insert("partition_key".into(), "conflict".into());
+    let conflict_key = if correlate {
+        "correlation_id"
+    } else {
+        "partition_key"
+    };
+    bad.headers.insert(conflict_key.into(), "conflict".into());
     let outcome = bus
         .publish_batch(vec![bad, good.clone()], PublishOptions::default())
         .await
@@ -1180,6 +1249,14 @@ async fn enhanced_batch_retry_and_dead_letter_preserve_metadata() {
             assert_eq!(msg.content_type, good.content_type);
             assert_eq!(msg.event_version, good.event_version);
             assert_eq!(msg.idempotency_key, good.idempotency_key);
+            if correlate {
+                assert_eq!(msg.correlation_uid, good.correlation_uid);
+                assert_eq!(msg.headers["correlation_id"], "request-7");
+            } else {
+                assert!(msg.correlation_uid.is_none());
+                assert!(!msg.headers.contains_key("correlation_id"));
+            }
+            assert_eq!(msg.headers["baggage"], "tenant=acme");
             if i == 1 || name == &dlq {
                 assert_eq!(msg.headers[HEADER_RETRY_ATTEMPT], "1");
             }

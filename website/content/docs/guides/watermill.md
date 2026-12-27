@@ -65,6 +65,32 @@ Go 消费端可通过 `msg.Metadata.Get("event_type")` 和 `msg.Metadata.Get("pr
 读取这两个值。若已设置 `type = "order.created"`，写入器只保留 `type`，不会再添加
 `event_type`。接收方只读取规范键时，请在发送前统一别名。
 
+## 双向传递关联 ID（尚未发布）
+
+以下示例需要包含 `WatermillCorrelationCodec` 的源码版本，0.3.1 尚未提供。
+启用 `redis-watermill` 后，在目标流的读写两端显式注册。死信流需单独配置。
+
+```rust
+use eventbus_contract::redis::{RedisBackend, WatermillCorrelationCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    let codec = Arc::new(WatermillCorrelationCodec);
+    backend.set_stream_read_codec("orders", codec.clone());
+    backend.set_stream_write_codec("orders", codec);
+}
+```
+
+新编码器沿用上述六字段映射。发布时，非空 `Message::correlation_uid` 补齐缺失的
+`correlation_id`。已有头与非空字段不一致（包括显式空头）时，该条消息在 XADD 前失败。
+字段为空或未设置时保留已有头。读取时保留原头，仅将非空值恢复到类型化字段，不自动生成 ID。
+
+Go 端可用 `middleware.SetCorrelationID` 设置，用 `middleware.MessageCorrelationID`
+读取。原有 Watermill 编码器只透传该头。切换前请检查消费组和订阅读取配置，新编码器参与的
+跨编码器重试要求非空关联 ID 同时保留在头和类型化字段中。
+
+`traceparent`、`tracestate`、`baggage` 沿用原有头透传，不从中推导 `trace_uid`。
+
 ## 自动识别只用于读取
 
 auto-detect 的职责是读取侧在默认 JSON envelope 和 Watermill canonical entry 之间选择解码器；

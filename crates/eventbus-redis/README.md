@@ -120,6 +120,35 @@ The ignored `watermill_metadata_go_roundtrip` test requires Go 1.25+ and
 `EVENTBUS_REDIS_URL`. It uses the official Go Redis Streams marshaller in
 both directions.
 
+## Go Watermill correlation IDs (unreleased)
+
+With the `watermill` feature, select `WatermillCorrelationCodec` for both
+directions on each participating stream, including any dead-letter stream.
+It keeps the six mappings above. Enabling the feature alone does not select it.
+
+```rust
+use eventbus_redis::{RedisBackend, WatermillCorrelationCodec};
+use std::sync::Arc;
+
+fn configure(backend: &RedisBackend) {
+    let codec = Arc::new(WatermillCorrelationCodec);
+    backend.set_stream_read_codec("orders", codec.clone());
+    backend.set_stream_write_codec("orders", codec);
+}
+```
+
+A nonempty `Message::correlation_uid` fills a missing `correlation_id`.
+A different explicit header, even an empty one, fails validation before XADD.
+An absent or empty typed ID leaves existing headers untouched. On read, a
+nonempty header sets the typed ID and stays in the header map. No ID is
+generated. Go consumers can read it with `middleware.MessageCorrelationID`.
+
+The existing Watermill codecs only forward this header. When the new codec
+participates in a cross-codec retry, a nonempty ID must survive in both the
+header and the typed field. Check group and subscription overrides before
+switching writers. The standard `traceparent`, `tracestate` and `baggage`
+headers pass through unchanged. No `trace_uid` is inferred.
+
 ## Retry encoding
 
 Retries use the active subscription, group or stream reader. For distinct

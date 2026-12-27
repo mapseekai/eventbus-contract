@@ -1822,6 +1822,24 @@ mod tests {
 
     #[cfg(feature = "watermill")]
     #[test]
+    fn correlation_retry_requires_both_the_typed_id_and_the_header() {
+        use crate::codec::{WatermillCorrelationCodec, WatermillMetadataCodec};
+        let registry = CodecRegistry::new(Arc::new(EnvelopeStreamCodec::default()));
+        let mut msg = test_message();
+        msg.correlation_uid = Some("request".into());
+        let retry = || registry.retry_fields("events", "group", "worker", &msg);
+        registry.set_stream_read_codec("events", Arc::new(WatermillCorrelationCodec));
+        assert!(retry().is_ok()); // Fallback to the reader.
+        registry.set_stream_write_codec("events", Arc::new(WatermillMetadataCodec));
+        assert!(matches!(retry(), Err(EventBusError::Validation(_))));
+        registry.set_stream_write_codec("events", Arc::new(WatermillCorrelationCodec));
+        assert!(retry().is_ok());
+        registry.set_stream_read_codec("events", Arc::new(WatermillMetadataCodec));
+        assert!(matches!(retry(), Err(EventBusError::Validation(_))));
+    }
+
+    #[cfg(feature = "watermill")]
+    #[test]
     fn enhanced_retry_rejects_a_reader_that_loses_routing_fields() {
         use crate::codec::{WatermillMetadataCodec, WatermillStreamCodec};
         struct DropsKey;
